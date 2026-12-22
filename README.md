@@ -69,7 +69,7 @@ docker compose down
 
 ---
 
-## Authentication, Seeded Users & Claims API (Phase 2)
+## Authentication, Seeded Users & API Endpoints
 
 ### Seeded Dummy Users (`DummyUserSeeder`)
 When `app.auth.seed-dummy-users=true` (enabled in base and `local` profiles, disabled in `test`), startup idempotently seeds two BCrypt-hashed accounts:
@@ -100,6 +100,37 @@ All `/api/claims/**` endpoints strictly scope data to `ownerUserId == currentUse
 - `POST /api/claims`, `GET /api/claims/{id}`, and `PUT /api/claims/{id}` return `ETag: "<version>"` (starting at `"0"`).
 - `PUT /api/claims/{id}` requires an `If-Match` header (e.g., `If-Match: "0"`) and/or a non-negative `version` in the JSON body (if both are provided, they must match).
 - Missing, blank, or non-numeric `If-Match` returns `400 BUSINESS_VALIDATION_ERROR`; a stale version or concurrent update returns `409 CONFLICT`.
+
+### Claim Workflow & Immutable Audit Timeline (Phase 4)
+All workflow endpoints are strictly owner-scoped (`404` on unknown or another user's claim) and support optional `If-Match` / body `version` optimistic locking (`409` on mismatch):
+
+| Method & Path | Purpose | Notable Behavior |
+| --- | --- | --- |
+| `POST /api/claims/{claimId}/workflow/actions` | Advance claim status | Accepts `{ action, comment?, version? }` for `SUBMIT_TO_DIRECTOR`, `DIRECTOR_APPROVE`, `DIRECTOR_REJECT`, `FINANCE_APPROVE`, `FINANCE_REJECT`, and `MARK_COMPLETE`; returns `200 OK`, updated `ETag`, `claim`, appended `event`, and `availableActions` |
+| `GET /api/claims/{claimId}/events` | List immutable audit log | Returns chronological `ClaimEvent` records (`fromStatus`, `toStatus`, `workflowRoleActed`, `actorName`, `action`, `comment`, `createdAt`) |
+
+**Workflow State Machine & Notification Triggers:**
+1. **`SUBMITTED` -> `SUBMIT_TO_DIRECTOR` (`ADJUSTER`)** -> moves to `PENDING_DIRECTOR_APPROVAL` and emits `DIRECTOR_REVIEW_REQUESTED` (includes document references + `?action=director-review` link).
+2. **`PENDING_DIRECTOR_APPROVAL` -> `DIRECTOR_APPROVE` / `DIRECTOR_REJECT` (`DIRECTOR`)** -> approves to `PENDING_FINANCE_APPROVAL` (`FINANCE_REVIEW_REQUESTED` with documents), or rejects with mandatory comment (`DENIED`, sets `"Director rejected the claim: <comment>"`, emits `CUSTOMER_CLAIM_DENIED`).
+3. **`PENDING_FINANCE_APPROVAL` -> `FINANCE_APPROVE` / `FINANCE_REJECT` (`FINANCE`)** -> approves to `CUSTOMER_CLAIM_PENDING` (emits both `PARTNER_REPAIR_DISPATCHED` with documents and `CUSTOMER_REPAIR_IN_PROGRESS` CC'ing the Claim Adjuster), or rejects with mandatory comment (`DENIED`, sets `"Finance rejected the claim: <comment>"`, emits `CUSTOMER_CLAIM_DENIED`).
+4. **`CUSTOMER_CLAIM_PENDING` -> `MARK_COMPLETE` (`PARTNER_REPAIRER`)** -> moves to `CUSTOMER_CLAIM_SUCCESSFUL` and emits `CUSTOMER_CLAIM_COMPLETED`.
+
+- Both JPA (`@Immutable`, `@PreUpdate`/`@PreRemove`, append-only `ClaimEventRepository`) and PostgreSQL (`trg_claim_events_no_update` trigger) enforce append-only `claim_events` immutability.
+
+### Claim Supporting Documents & Storage Adapters (Phase 4)
+| Method & Path | Purpose | Notable Behavior |
+| --- | --- | --- |
+| `POST /api/claims/{claimId}/documents` | Upload claim document | Multipart part `"file"` (`pdf`, `png`, `jpg`, `jpeg`, `webp`, `txt`, `csv`, `doc`, `docx`, `xlsx`; max 10 MB); returns `201`, `Location`, `storageUri` (`gs://...`), and `consoleUrl` (`https://console.cloud.google.com/...`) |
+| `GET /api/claims/{claimId}/documents` | List claim documents | Owner-scoped list ordered by `uploadedAt DESC` |
+| `GET /api/claims/{claimId}/documents/{documentId}/download` | Download/preview bytes | Streams binary file with `Content-Disposition` (`?inline=true` for preview, `false` for download) |
+
+- **Storage Adapters (`app.documents.storage.mode` / `DOCUMENT_STORAGE_MODE`):**
+  - `local` (`LocalDocumentStorageAdapter`, default in base/`local`/`test`): writes files under `DOCUMENT_LOCAL_DIR` (`./data/claim-documents` locally) while preserving `gs://...` URI and `https://console.cloud.google.com/...` metadata in `claim_documents`.
+  - `gcs` (`GcsDocumentStorageAdapter`, default in `prod`): uploads/downloads via GCS JSON API using `DOCUMENT_GCS_BUCKET`, `DOCUMENT_GCS_PREFIX`, and `DOCUMENT_GCS_ACCESS_TOKEN`.
+
+### Kafka & Mailpit Notifications
+- When `app.notifications.kafka.enabled=true` (enabled in `local` profile), `KafkaClaimNotificationProducer` publishes JSON events keyed by `claimId` to Kafka topic `claims.notifications` (`KAFKA_BOOTSTRAP_SERVERS`, default `localhost:9092`), and `ClaimNotificationConsumer` dispatches emails via `EmailDispatchService` (`JavaMailSender` -> Mailpit `localhost:1025`, Web UI at `http://localhost:8025`).
+- When Kafka is disabled (`app.notifications.kafka.enabled=false`, default in base/`test`/`prod`), `LoggingClaimNotificationPublisher` logs and dispatches directly through `EmailDispatchService` (dry-run logging when `NOTIFICATIONS_MAIL_ENABLED=false`).
 
 ---
 

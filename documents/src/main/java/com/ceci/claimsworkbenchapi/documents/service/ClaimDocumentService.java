@@ -15,9 +15,14 @@ import com.ceci.claimsworkbenchapi.documents.dto.ClaimDocumentDto;
 import com.ceci.claimsworkbenchapi.documents.entity.ClaimDocument;
 import com.ceci.claimsworkbenchapi.documents.mapper.ClaimDocumentMapper;
 import com.ceci.claimsworkbenchapi.documents.repository.ClaimDocumentRepository;
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -25,11 +30,12 @@ import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
+@Slf4j
 @Service
-@RequiredArgsConstructor
 public class ClaimDocumentService {
 
     private static final int MAX_FILENAME_LENGTH = 255;
@@ -66,14 +72,79 @@ public class ClaimDocumentService {
     private final DocumentStorageProperties properties;
     private final ClaimDocumentMapper claimDocumentMapper;
     private final CurrentUserProvider currentUserProvider;
+    private final TransactionOperations writeTransactionOperations;
+    private final TransactionOperations readTransactionOperations;
 
-    @Transactional
+    @Autowired
+    public ClaimDocumentService(
+            ClaimRepository claimRepository,
+            ClaimDocumentRepository claimDocumentRepository,
+            UserAccountRepository userAccountRepository,
+            DocumentStoragePort documentStoragePort,
+            DocumentStorageProperties properties,
+            ClaimDocumentMapper claimDocumentMapper,
+            CurrentUserProvider currentUserProvider,
+            ObjectProvider<PlatformTransactionManager> transactionManagerProvider
+    ) {
+        this(
+                claimRepository,
+                claimDocumentRepository,
+                userAccountRepository,
+                documentStoragePort,
+                properties,
+                claimDocumentMapper,
+                currentUserProvider,
+                createWriteTx(transactionManagerProvider.getIfAvailable()),
+                createReadTx(transactionManagerProvider.getIfAvailable())
+        );
+    }
+
+    public ClaimDocumentService(
+            ClaimRepository claimRepository,
+            ClaimDocumentRepository claimDocumentRepository,
+            UserAccountRepository userAccountRepository,
+            DocumentStoragePort documentStoragePort,
+            DocumentStorageProperties properties,
+            ClaimDocumentMapper claimDocumentMapper,
+            CurrentUserProvider currentUserProvider
+    ) {
+        this(
+                claimRepository,
+                claimDocumentRepository,
+                userAccountRepository,
+                documentStoragePort,
+                properties,
+                claimDocumentMapper,
+                currentUserProvider,
+                TransactionOperations.withoutTransaction(),
+                TransactionOperations.withoutTransaction()
+        );
+    }
+
+    public ClaimDocumentService(
+            ClaimRepository claimRepository,
+            ClaimDocumentRepository claimDocumentRepository,
+            UserAccountRepository userAccountRepository,
+            DocumentStoragePort documentStoragePort,
+            DocumentStorageProperties properties,
+            ClaimDocumentMapper claimDocumentMapper,
+            CurrentUserProvider currentUserProvider,
+            TransactionOperations writeTransactionOperations,
+            TransactionOperations readTransactionOperations
+    ) {
+        this.claimRepository = Objects.requireNonNull(claimRepository);
+        this.claimDocumentRepository = Objects.requireNonNull(claimDocumentRepository);
+        this.userAccountRepository = Objects.requireNonNull(userAccountRepository);
+        this.documentStoragePort = Objects.requireNonNull(documentStoragePort);
+        this.properties = Objects.requireNonNull(properties);
+        this.claimDocumentMapper = Objects.requireNonNull(claimDocumentMapper);
+        this.currentUserProvider = Objects.requireNonNull(currentUserProvider);
+        this.writeTransactionOperations = Objects.requireNonNull(writeTransactionOperations);
+        this.readTransactionOperations = Objects.requireNonNull(readTransactionOperations);
+    }
+
     public ClaimDocumentDto uploadDocument(UUID claimId, MultipartFile file) {
         AuthenticatedUser currentUser = currentUserProvider.getCurrentUser();
-        Claim claim = requireOwnedClaim(claimId, currentUser.id());
-        UserAccount uploader = userAccountRepository.findById(currentUser.id())
-                .orElseThrow(() -> new UnauthorizedException("Authenticated user account no longer exists"));
-
         if (file == null || file.isEmpty()) {
             throw new BusinessValidationException("Uploaded file must not be empty");
         }
@@ -87,26 +158,43 @@ public class ClaimDocumentService {
         String resolvedContentType = resolveAllowedContentType(file.getContentType(), safeFileName);
         byte[] content = readBytes(file);
 
+        // Short read-only transaction verifies ownership before external storage upload
+        readTransactionOperations.executeWithoutResult(status -> {
+            requireOwnedClaim(claimId, currentUser.id());
+            requireUploader(currentUser.id());
+        });
+
+        // External storage I/O stays outside any database transaction
         StoredDocumentObject stored = documentStoragePort.store(
-                claim.getId(),
+                claimId,
                 UUID.randomUUID(),
                 safeFileName,
                 resolvedContentType,
                 content
         );
 
-        ClaimDocument entity = ClaimDocument.builder()
-                .claim(claim)
-                .fileName(safeFileName)
-                .contentType(resolvedContentType)
-                .sizeBytes((long) content.length)
-                .storageUri(stored.storageUri())
-                .consoleUrl(stored.consoleUrl())
-                .uploadedByUser(uploader)
-                .build();
+        try {
+            return Objects.requireNonNull(writeTransactionOperations.execute(status -> {
+                Claim ownedClaim = requireOwnedClaim(claimId, currentUser.id());
+                UserAccount uploader = requireUploader(currentUser.id());
 
-        ClaimDocument saved = claimDocumentRepository.saveAndFlush(entity);
-        return claimDocumentMapper.toDto(saved);
+                ClaimDocument entity = ClaimDocument.builder()
+                        .claim(ownedClaim)
+                        .fileName(safeFileName)
+                        .contentType(resolvedContentType)
+                        .sizeBytes((long) content.length)
+                        .storageUri(stored.storageUri())
+                        .consoleUrl(stored.consoleUrl())
+                        .uploadedByUser(uploader)
+                        .build();
+
+                ClaimDocument saved = claimDocumentRepository.saveAndFlush(entity);
+                return claimDocumentMapper.toDto(saved);
+            }));
+        } catch (RuntimeException ex) {
+            deleteQuietly(stored.storageUri());
+            throw ex;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -121,20 +209,51 @@ public class ClaimDocumentService {
                 .toList();
     }
 
-    @Transactional(readOnly = true)
     public ClaimDocumentDownload downloadDocument(UUID claimId, UUID documentId) {
         AuthenticatedUser currentUser = currentUserProvider.getCurrentUser();
-        ClaimDocument document = claimDocumentRepository
-                .findByIdAndClaimIdAndClaimOwnerUserId(documentId, claimId, currentUser.id())
-                .orElseThrow(() -> new ResourceNotFoundException("Claim document not found: " + documentId));
+        ClaimDocumentDto metadata = Objects.requireNonNull(readTransactionOperations.execute(status -> {
+            ClaimDocument document = claimDocumentRepository
+                    .findByIdAndClaimIdAndClaimOwnerUserId(documentId, claimId, currentUser.id())
+                    .orElseThrow(() -> new ResourceNotFoundException("Claim document not found: " + documentId));
+            return claimDocumentMapper.toDto(document);
+        }));
 
-        byte[] content = documentStoragePort.load(document.getStorageUri());
-        return new ClaimDocumentDownload(claimDocumentMapper.toDto(document), content);
+        // External storage download runs outside DB transaction so no Hikari connection is held
+        byte[] content = documentStoragePort.load(metadata.storageUri());
+        return new ClaimDocumentDownload(metadata, content);
     }
 
     private Claim requireOwnedClaim(UUID claimId, UUID ownerUserId) {
         return claimRepository.findByIdAndOwnerUserId(claimId, ownerUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Claim not found: " + claimId));
+    }
+
+    private UserAccount requireUploader(UUID userId) {
+        return userAccountRepository.findById(userId)
+                .orElseThrow(() -> new UnauthorizedException("Authenticated user account no longer exists"));
+    }
+
+    private void deleteQuietly(String storageUri) {
+        try {
+            documentStoragePort.delete(storageUri);
+        } catch (RuntimeException cleanupEx) {
+            log.warn("Compensating document cleanup failed for storageUri={}", storageUri, cleanupEx);
+        }
+    }
+
+    private static TransactionOperations createWriteTx(PlatformTransactionManager transactionManager) {
+        return transactionManager == null
+                ? TransactionOperations.withoutTransaction()
+                : new TransactionTemplate(transactionManager);
+    }
+
+    private static TransactionOperations createReadTx(PlatformTransactionManager transactionManager) {
+        if (transactionManager == null) {
+            return TransactionOperations.withoutTransaction();
+        }
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setReadOnly(true);
+        return template;
     }
 
     private static byte[] readBytes(MultipartFile file) {

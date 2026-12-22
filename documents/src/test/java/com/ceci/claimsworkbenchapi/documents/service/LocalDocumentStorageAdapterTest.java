@@ -51,6 +51,10 @@ class LocalDocumentStorageAdapterTest {
         );
         assertThat(Files.exists(tempDir.resolve(expectedKey))).isTrue();
         assertThat(adapter.load(stored.storageUri())).isEqualTo(payload);
+
+        adapter.delete(stored.storageUri());
+        assertThat(Files.exists(tempDir.resolve(expectedKey))).isFalse();
+        adapter.delete(stored.storageUri());
     }
 
     @Test

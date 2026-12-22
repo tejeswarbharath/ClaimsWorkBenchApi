@@ -1,12 +1,34 @@
+server:
+  tomcat:
+    max-connections: ${TOMCAT_MAX_CONNECTIONS:8192}
+    accept-count: ${TOMCAT_ACCEPT_COUNT:500}
+    connection-timeout: ${TOMCAT_CONNECTION_TIMEOUT:10s}
+    keep-alive-timeout: ${TOMCAT_KEEP_ALIVE_TIMEOUT:15s}
+    threads:
+      max: ${TOMCAT_MAX_THREADS:200}
+      min-spare: ${TOMCAT_MIN_SPARE_THREADS:25}
+
 spring:
   application:
     name: ClaimsWorkBenchApi
+
+  threads:
+    virtual:
+      enabled: ${VIRTUAL_THREADS_ENABLED:true}
 
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/claims_workbench}
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD:test}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:30}
+      minimum-idle: ${DB_POOL_MIN_IDLE:5}
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:10000}
+      idle-timeout: ${DB_IDLE_TIMEOUT_MS:300000}
+      max-lifetime: ${DB_MAX_LIFETIME_MS:1500000}
+      keepalive-time: ${DB_KEEPALIVE_TIME_MS:60000}
+      leak-detection-threshold: ${DB_LEAK_DETECTION_MS:15000}
 
   jpa:
     open-in-view: false

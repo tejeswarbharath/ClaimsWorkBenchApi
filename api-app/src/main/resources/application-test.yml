@@ -4,6 +4,10 @@ spring:
     username: ${TEST_DB_USERNAME:postgres}
     password: ${TEST_DB_PASSWORD:test}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+      leak-detection-threshold: 0
 
   jpa:
     hibernate:

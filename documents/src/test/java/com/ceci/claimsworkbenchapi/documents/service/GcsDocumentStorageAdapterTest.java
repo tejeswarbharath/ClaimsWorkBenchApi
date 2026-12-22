@@ -14,6 +14,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class GcsDocumentStorageAdapterTest {
@@ -58,6 +59,17 @@ class GcsDocumentStorageAdapterTest {
                 })
                 .andRespond(withSuccess(content, MediaType.APPLICATION_PDF));
 
+        server.expect(requestTo(
+                        "https://storage.googleapis.com/storage/v1/b/protectyou-claims-documents/o/"
+                                + expectedKey.replace("/", "%2F")))
+                .andExpect(req -> assertThat(req.getMethod()).isEqualTo(HttpMethod.DELETE))
+                .andRespond(withSuccess());
+        server.expect(requestTo(
+                        "https://storage.googleapis.com/storage/v1/b/protectyou-claims-documents/o/"
+                                + expectedKey.replace("/", "%2F")))
+                .andExpect(req -> assertThat(req.getMethod()).isEqualTo(HttpMethod.DELETE))
+                .andRespond(withResourceNotFound());
+
         StoredDocumentObject stored = adapter.store(
                 claimId,
                 objectId,
@@ -69,6 +81,9 @@ class GcsDocumentStorageAdapterTest {
 
         byte[] downloaded = adapter.load(stored.storageUri());
         assertThat(downloaded).isEqualTo(content);
+
+        adapter.delete(stored.storageUri());
+        adapter.delete(stored.storageUri());
         server.verify();
     }
 

@@ -89,6 +89,23 @@ public class GcsDocumentStorageAdapter implements DocumentStoragePort {
         return bytes;
     }
 
+    @Override
+    public void delete(String storageUri) {
+        String token = requireAccessToken();
+        StoragePathSupport.GcsLocation location = StoragePathSupport.parseStorageUri(storageUri);
+
+        restClient.delete()
+                .uri(uriBuilder -> uriBuilder
+                        .path("/storage/v1/b/{bucket}/o/{object}")
+                        .build(location.bucket(), location.objectKey()))
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .retrieve()
+                .onStatus(code -> code.value() == 404, (request, response) -> {
+                    // Already deleted or never persisted remotely; safe for idempotent compensation.
+                })
+                .toBodilessEntity();
+    }
+
     private String requireAccessToken() {
         if (properties.gcsAccessToken() == null || properties.gcsAccessToken().isBlank()) {
             throw new IllegalStateException(

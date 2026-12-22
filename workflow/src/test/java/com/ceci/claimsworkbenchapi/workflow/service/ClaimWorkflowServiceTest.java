@@ -34,6 +34,9 @@ import com.ceci.claimsworkbenchapi.workflow.entity.WorkflowRole;
 import com.ceci.claimsworkbenchapi.workflow.mapper.ClaimWorkflowMapper;
 import com.ceci.claimsworkbenchapi.workflow.repository.ClaimEventRepository;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
@@ -244,6 +247,43 @@ class ClaimWorkflowServiceTest {
         assertThat(harness.service.listClaimEvents(CLAIM_ID)).hasSize(1);
     }
 
+    @Test
+    void publishesNotificationsStrictlyAfterTransactionCommits() {
+        List<String> steps = new ArrayList<>();
+        AtomicBoolean inTx = new AtomicBoolean(false);
+
+        TestHarness harness = new TestHarness(UserRole.ADMIN, OWNER_ID);
+        harness.seedClaim(CLAIM_ID, OWNER_ID, ClaimStatus.SUBMITTED, 0L);
+
+        TransactionOperations txOps = new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                steps.add("tx:start");
+                inTx.set(true);
+                try {
+                    return action.doInTransaction(new SimpleTransactionStatus());
+                } finally {
+                    inTx.set(false);
+                    steps.add("tx:commit");
+                }
+            }
+        };
+
+        ClaimNotificationPort spyPort = event -> {
+            assertThat(inTx.get()).isFalse();
+            steps.add("notify:" + event.type());
+        };
+
+        ClaimWorkflowService decoupled = harness.withTxAndPort(txOps, spyPort);
+        decoupled.executeAction(
+                CLAIM_ID,
+                new ClaimWorkflowActionRequest(WorkflowActionType.SUBMIT_TO_DIRECTOR, "Check docs", null),
+                "\"0\""
+        );
+
+        assertThat(steps).containsExactly("tx:start", "tx:commit", "notify:DIRECTOR_REVIEW_REQUESTED");
+    }
+
     private static final class TestHarness {
         private final Map<UUID, UserAccount> users = new ConcurrentHashMap<>();
         private final Map<UUID, Claim> claims = new ConcurrentHashMap<>();
@@ -251,6 +291,11 @@ class ClaimWorkflowServiceTest {
         private final Map<UUID, List<ClaimDocument>> documentsByClaim = new ConcurrentHashMap<>();
         private final List<ClaimNotificationEvent> publishedNotifications = new ArrayList<>();
         private final AtomicBoolean failOnPublish = new AtomicBoolean(false);
+        private final ClaimRepository claimRepository;
+        private final ClaimEventRepository claimEventRepository;
+        private final ClaimDocumentRepository claimDocumentRepository;
+        private final UserAccountRepository userAccountRepository;
+        private final CurrentUserProvider currentUserProvider;
         private final ClaimWorkflowService service;
 
         private TestHarness(UserRole currentRole, UUID currentUserId) {
@@ -361,6 +406,11 @@ class ClaimWorkflowServiceTest {
                 publishedNotifications.add(event);
             };
 
+            this.claimRepository = claimRepository;
+            this.claimEventRepository = claimEventRepository;
+            this.claimDocumentRepository = claimDocumentRepository;
+            this.userAccountRepository = userAccountRepository;
+            this.currentUserProvider = currentUserProvider;
             this.service = new ClaimWorkflowService(
                     claimRepository,
                     claimEventRepository,
@@ -370,6 +420,23 @@ class ClaimWorkflowServiceTest {
                     new ClaimMapper(),
                     new ClaimWorkflowMapper(),
                     notificationPort
+            );
+        }
+
+        private ClaimWorkflowService withTxAndPort(
+                TransactionOperations txOps,
+                ClaimNotificationPort notificationPort
+        ) {
+            return new ClaimWorkflowService(
+                    claimRepository,
+                    claimEventRepository,
+                    claimDocumentRepository,
+                    userAccountRepository,
+                    currentUserProvider,
+                    new ClaimMapper(),
+                    new ClaimWorkflowMapper(),
+                    notificationPort,
+                    txOps
             );
         }
 

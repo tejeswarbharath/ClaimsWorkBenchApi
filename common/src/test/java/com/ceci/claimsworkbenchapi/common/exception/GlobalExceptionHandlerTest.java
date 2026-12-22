@@ -86,6 +86,15 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void shouldReturn412OnPreconditionFailedException() throws Exception {
+        mockMvc.perform(get("/test/precondition-failed"))
+                .andExpect(status().isPreconditionFailed())
+                .andExpect(jsonPath("$.status", is(412)))
+                .andExpect(jsonPath("$.code", is("PRECONDITION_FAILED")))
+                .andExpect(jsonPath("$.message", is("If-Match precondition failed")));
+    }
+
+    @Test
     void shouldReturn403OnForbiddenOperationException() throws Exception {
         mockMvc.perform(get("/test/forbidden"))
                 .andExpect(status().isForbidden())
@@ -120,6 +129,11 @@ class GlobalExceptionHandlerTest {
         @GetMapping("/conflict")
         String conflict() {
             throw new ConflictException("Stale claim version");
+        }
+
+        @GetMapping("/precondition-failed")
+        String preconditionFailed() {
+            throw new PreconditionFailedException("If-Match precondition failed");
         }
 
         @GetMapping("/forbidden")

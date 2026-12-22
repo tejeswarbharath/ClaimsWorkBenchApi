@@ -13,6 +13,7 @@ spring:
       idle-timeout: ${DB_IDLE_TIMEOUT_MS:120000}
       max-lifetime: ${DB_MAX_LIFETIME_MS:300000}
       keepalive-time: ${DB_KEEPALIVE_TIME_MS:60000}
+      leak-detection-threshold: ${DB_LEAK_DETECTION_MS:15000}
 
   jpa:
     open-in-view: false

@@ -13,4 +13,6 @@ public interface DocumentStoragePort {
     );
 
     byte[] load(String storageUri);
+
+    void delete(String storageUri);
 }

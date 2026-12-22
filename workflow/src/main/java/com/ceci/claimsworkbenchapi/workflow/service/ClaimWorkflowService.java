@@ -24,11 +24,15 @@ import com.ceci.claimsworkbenchapi.workflow.dto.WorkflowActionType;
 import com.ceci.claimsworkbenchapi.workflow.entity.ClaimEvent;
 import com.ceci.claimsworkbenchapi.workflow.mapper.ClaimWorkflowMapper;
 import com.ceci.claimsworkbenchapi.workflow.repository.ClaimEventRepository;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
@@ -37,7 +41,6 @@ import java.util.UUID;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ClaimWorkflowService {
 
     private static final int MAX_DENIAL_REASON_LENGTH = 500;
@@ -50,6 +53,77 @@ public class ClaimWorkflowService {
     private final ClaimMapper claimMapper;
     private final ClaimWorkflowMapper claimWorkflowMapper;
     private final ClaimNotificationPort claimNotificationPort;
+    private final TransactionOperations writeTransactionOperations;
+
+    @Autowired
+    public ClaimWorkflowService(
+            ClaimRepository claimRepository,
+            ClaimEventRepository claimEventRepository,
+            ClaimDocumentRepository claimDocumentRepository,
+            UserAccountRepository userAccountRepository,
+            CurrentUserProvider currentUserProvider,
+            ClaimMapper claimMapper,
+            ClaimWorkflowMapper claimWorkflowMapper,
+            ClaimNotificationPort claimNotificationPort,
+            ObjectProvider<PlatformTransactionManager> transactionManagerProvider
+    ) {
+        this(
+                claimRepository,
+                claimEventRepository,
+                claimDocumentRepository,
+                userAccountRepository,
+                currentUserProvider,
+                claimMapper,
+                claimWorkflowMapper,
+                claimNotificationPort,
+                createWriteTx(transactionManagerProvider.getIfAvailable())
+        );
+    }
+
+    public ClaimWorkflowService(
+            ClaimRepository claimRepository,
+            ClaimEventRepository claimEventRepository,
+            ClaimDocumentRepository claimDocumentRepository,
+            UserAccountRepository userAccountRepository,
+            CurrentUserProvider currentUserProvider,
+            ClaimMapper claimMapper,
+            ClaimWorkflowMapper claimWorkflowMapper,
+            ClaimNotificationPort claimNotificationPort
+    ) {
+        this(
+                claimRepository,
+                claimEventRepository,
+                claimDocumentRepository,
+                userAccountRepository,
+                currentUserProvider,
+                claimMapper,
+                claimWorkflowMapper,
+                claimNotificationPort,
+                TransactionOperations.withoutTransaction()
+        );
+    }
+
+    public ClaimWorkflowService(
+            ClaimRepository claimRepository,
+            ClaimEventRepository claimEventRepository,
+            ClaimDocumentRepository claimDocumentRepository,
+            UserAccountRepository userAccountRepository,
+            CurrentUserProvider currentUserProvider,
+            ClaimMapper claimMapper,
+            ClaimWorkflowMapper claimWorkflowMapper,
+            ClaimNotificationPort claimNotificationPort,
+            TransactionOperations writeTransactionOperations
+    ) {
+        this.claimRepository = Objects.requireNonNull(claimRepository);
+        this.claimEventRepository = Objects.requireNonNull(claimEventRepository);
+        this.claimDocumentRepository = Objects.requireNonNull(claimDocumentRepository);
+        this.userAccountRepository = Objects.requireNonNull(userAccountRepository);
+        this.currentUserProvider = Objects.requireNonNull(currentUserProvider);
+        this.claimMapper = Objects.requireNonNull(claimMapper);
+        this.claimWorkflowMapper = Objects.requireNonNull(claimWorkflowMapper);
+        this.claimNotificationPort = Objects.requireNonNull(claimNotificationPort);
+        this.writeTransactionOperations = Objects.requireNonNull(writeTransactionOperations);
+    }
 
     @Transactional(readOnly = true)
     public List<ClaimEventResponse> listClaimEvents(UUID claimId) {
@@ -62,85 +136,90 @@ public class ClaimWorkflowService {
         return claimWorkflowMapper.toEventList(events);
     }
 
-    @Transactional
     public ClaimWorkflowActionResponse executeAction(
             UUID claimId,
             ClaimWorkflowActionRequest request,
             String ifMatchHeader
     ) {
         AuthenticatedUser currentUser = currentUserProvider.getCurrentUser();
-        UserAccount actorUser = userAccountRepository.findById(currentUser.id())
-                .orElseThrow(() -> new UnauthorizedException("Authenticated user account no longer exists"));
-        Claim claim = findOwnedClaim(claimId, currentUser.id());
+        TransitionCommitResult commitResult = Objects.requireNonNull(writeTransactionOperations.execute(txStatus -> {
+            UserAccount actorUser = userAccountRepository.findById(currentUser.id())
+                    .orElseThrow(() -> new UnauthorizedException("Authenticated user account no longer exists"));
+            Claim claim = findOwnedClaim(claimId, currentUser.id());
 
-        Long expectedVersion = resolveOptionalExpectedVersion(ifMatchHeader, request.version());
-        if (expectedVersion != null && !Objects.equals(claim.getVersion(), expectedVersion)) {
-            throw new ConflictException(
-                    "Claim version mismatch: current version is " + claim.getVersion()
-                            + " but request specified " + expectedVersion
+            Long expectedVersion = resolveOptionalExpectedVersion(ifMatchHeader, request.version());
+            if (expectedVersion != null && !Objects.equals(claim.getVersion(), expectedVersion)) {
+                throw new ConflictException(
+                        "Claim version mismatch: current version is " + claim.getVersion()
+                                + " but request specified " + expectedVersion
+                );
+            }
+
+            WorkflowActionType action = request.action();
+            ClaimStatus previousStatus = claim.getStatus();
+            if (previousStatus != action.getRequiredFromStatus()) {
+                throw new BusinessValidationException(
+                        "Action " + action.name() + " is not allowed when claim is in status " + previousStatus
+                );
+            }
+
+            String normalizedComment = trimToNull(request.comment());
+            if (action.isCommentRequired() && normalizedComment == null) {
+                throw new BusinessValidationException(
+                        "A rejection comment is required for action " + action.name()
+                );
+            }
+
+            claim.setStatus(action.getTargetStatus());
+            if (action.getRejectionPrefix() != null) {
+                claim.setRejectionComment(normalizedComment);
+                claim.setDenialReason(formatDenialReason(action.getRejectionPrefix(), normalizedComment));
+            }
+            claim.setUpdatedAt(Instant.now());
+
+            Claim savedClaim;
+            try {
+                savedClaim = claimRepository.saveAndFlush(claim);
+            } catch (ObjectOptimisticLockingFailureException ex) {
+                throw new ConflictException("Claim was modified concurrently; reload and retry");
+            }
+
+            String auditComment = normalizedComment != null ? normalizedComment : action.getDefaultAuditComment();
+            ClaimEvent auditEvent = claimEventRepository.save(
+                    ClaimEvent.builder()
+                            .claim(savedClaim)
+                            .fromStatus(previousStatus)
+                            .toStatus(action.getTargetStatus())
+                            .actorUser(actorUser)
+                            .workflowRoleActed(action.getWorkflowRoleActed())
+                            .action(action.getAuditAction())
+                            .comment(auditComment)
+                            .build()
             );
-        }
 
-        WorkflowActionType action = request.action();
-        ClaimStatus previousStatus = claim.getStatus();
-        if (previousStatus != action.getRequiredFromStatus()) {
-            throw new BusinessValidationException(
-                    "Action " + action.name() + " is not allowed when claim is in status " + previousStatus
+            List<ClaimDocument> documents = claimDocumentRepository
+                    .findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc(claimId, currentUser.id());
+            List<ClaimNotificationEvent> notifications = claimWorkflowMapper.toNotificationEvents(
+                    action,
+                    savedClaim,
+                    actorUser.getName(),
+                    auditComment,
+                    documents
             );
-        }
 
-        String normalizedComment = trimToNull(request.comment());
-        if (action.isCommentRequired() && normalizedComment == null) {
-            throw new BusinessValidationException(
-                    "A rejection comment is required for action " + action.name()
+            ClaimDetailResponse claimResponse = claimMapper.toDetailResponse(savedClaim, currentUser);
+            ClaimEventResponse eventResponse = claimWorkflowMapper.toEventResponse(auditEvent);
+            ClaimWorkflowActionResponse response = new ClaimWorkflowActionResponse(
+                    claimResponse,
+                    eventResponse,
+                    WorkflowActionType.availableActionsFor(savedClaim.getStatus())
             );
-        }
+            return new TransitionCommitResult(response, notifications);
+        }));
 
-        claim.setStatus(action.getTargetStatus());
-        if (action.getRejectionPrefix() != null) {
-            claim.setRejectionComment(normalizedComment);
-            claim.setDenialReason(formatDenialReason(action.getRejectionPrefix(), normalizedComment));
-        }
-        claim.setUpdatedAt(Instant.now());
-
-        Claim savedClaim;
-        try {
-            savedClaim = claimRepository.saveAndFlush(claim);
-        } catch (ObjectOptimisticLockingFailureException ex) {
-            throw new ConflictException("Claim was modified concurrently; reload and retry");
-        }
-
-        String auditComment = normalizedComment != null ? normalizedComment : action.getDefaultAuditComment();
-        ClaimEvent auditEvent = claimEventRepository.save(
-                ClaimEvent.builder()
-                        .claim(savedClaim)
-                        .fromStatus(previousStatus)
-                        .toStatus(action.getTargetStatus())
-                        .actorUser(actorUser)
-                        .workflowRoleActed(action.getWorkflowRoleActed())
-                        .action(action.getAuditAction())
-                        .comment(auditComment)
-                        .build()
-        );
-
-        List<ClaimDocument> documents = claimDocumentRepository
-                .findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc(claimId, currentUser.id());
-        List<ClaimNotificationEvent> notifications = claimWorkflowMapper.toNotificationEvents(
-                action,
-                savedClaim,
-                actorUser.getName(),
-                auditComment,
-                documents
-        );
-        dispatchNotifications(notifications, claimId);
-
-        ClaimDetailResponse claimResponse = claimMapper.toDetailResponse(savedClaim, currentUser);
-        ClaimEventResponse eventResponse = claimWorkflowMapper.toEventResponse(auditEvent);
-        return new ClaimWorkflowActionResponse(
-                claimResponse,
-                eventResponse,
-                WorkflowActionType.availableActionsFor(savedClaim.getStatus())
-        );
+        // Dispatch notifications strictly after the database transaction has committed
+        dispatchNotifications(commitResult.notifications(), claimId);
+        return commitResult.response();
     }
 
     private void dispatchNotifications(List<ClaimNotificationEvent> notifications, UUID claimId) {
@@ -157,6 +236,12 @@ public class ClaimWorkflowService {
     private Claim findOwnedClaim(UUID claimId, UUID ownerUserId) {
         return claimRepository.findWithDetailsByIdAndOwnerUserId(claimId, ownerUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Claim not found: " + claimId));
+    }
+
+    private static TransactionOperations createWriteTx(PlatformTransactionManager transactionManager) {
+        return transactionManager == null
+                ? TransactionOperations.withoutTransaction()
+                : new TransactionTemplate(transactionManager);
     }
 
     private static Long resolveOptionalExpectedVersion(String ifMatchHeader, Long bodyVersion) {
@@ -209,5 +294,11 @@ public class ClaimWorkflowService {
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private record TransitionCommitResult(
+            ClaimWorkflowActionResponse response,
+            List<ClaimNotificationEvent> notifications
+    ) {
     }
 }

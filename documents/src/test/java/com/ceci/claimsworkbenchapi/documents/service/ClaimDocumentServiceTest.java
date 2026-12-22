@@ -28,6 +28,7 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,6 +36,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionOperations;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -172,6 +178,141 @@ class ClaimDocumentServiceTest {
                 .isInstanceOf(ResourceNotFoundException.class);
         assertThatThrownBy(() -> service.downloadDocument(ownedClaim.getId(), uploaded.id()))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void executesStorageIoOutsideTransactionsAndCompensatesOnDbSaveFailure() {
+        List<String> events = new ArrayList<>();
+        AtomicBoolean activeTransaction = new AtomicBoolean(false);
+        AtomicBoolean failSave = new AtomicBoolean(false);
+        List<String> deletedUris = new ArrayList<>();
+
+        DocumentStorageProperties props = new DocumentStorageProperties(
+                DocumentStorageProperties.StorageMode.LOCAL,
+                tempDir.toString(),
+                "protectyou-claims-documents",
+                "claims",
+                1024L,
+                null,
+                null
+        );
+
+        TransactionOperations readTx = new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                events.add("read-tx:start");
+                activeTransaction.set(true);
+                try {
+                    return action.doInTransaction(new SimpleTransactionStatus());
+                } finally {
+                    activeTransaction.set(false);
+                    events.add("read-tx:end");
+                }
+            }
+        };
+
+        TransactionOperations writeTx = new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                events.add("write-tx:start");
+                activeTransaction.set(true);
+                try {
+                    return action.doInTransaction(new SimpleTransactionStatus());
+                } finally {
+                    activeTransaction.set(false);
+                    events.add("write-tx:end");
+                }
+            }
+        };
+
+        DocumentStoragePort storageSpy = new DocumentStoragePort() {
+            private final LocalDocumentStorageAdapter delegate = new LocalDocumentStorageAdapter(props);
+
+            @Override
+            public StoredDocumentObject store(
+                    UUID claimId,
+                    UUID objectId,
+                    String sanitizedFileName,
+                    String contentType,
+                    byte[] content
+            ) {
+                assertThat(activeTransaction.get()).isFalse();
+                events.add("storage:store");
+                return delegate.store(claimId, objectId, sanitizedFileName, contentType, content);
+            }
+
+            @Override
+            public byte[] load(String storageUri) {
+                assertThat(activeTransaction.get()).isFalse();
+                events.add("storage:load");
+                return delegate.load(storageUri);
+            }
+
+            @Override
+            public void delete(String storageUri) {
+                assertThat(activeTransaction.get()).isFalse();
+                deletedUris.add(storageUri);
+                delegate.delete(storageUri);
+            }
+        };
+
+        UserAccount owner = ownedClaim.getOwnerUser();
+        ClaimDocumentRepository failingRepo = (ClaimDocumentRepository) Proxy.newProxyInstance(
+                ClaimDocumentRepository.class.getClassLoader(),
+                new Class<?>[]{ClaimDocumentRepository.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "saveAndFlush" -> {
+                        if (failSave.get()) {
+                            throw new IllegalStateException("Simulated DB failure");
+                        }
+                        ClaimDocument doc = (ClaimDocument) args[0];
+                        doc.setId(UUID.randomUUID());
+                        doc.setUploadedAt(Instant.now());
+                        docStore.put(doc.getId(), doc);
+                        yield doc;
+                    }
+                    case "findByIdAndClaimIdAndClaimOwnerUserId" ->
+                            Optional.ofNullable(docStore.get((UUID) args[0]));
+                    default -> throw new UnsupportedOperationException("Unexpected method: " + method.getName());
+                }
+        );
+
+        ClaimDocumentService decoupledService = new ClaimDocumentService(
+                stubClaimRepo(Map.of(ownedClaim.getId(), ownedClaim)),
+                failingRepo,
+                stubUserRepo(Map.of(OWNER_ID, owner)),
+                storageSpy,
+                props,
+                new ClaimDocumentMapper(),
+                new CurrentUserProvider(),
+                writeTx,
+                readTx
+        );
+
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "report.pdf",
+                "application/pdf",
+                "pdf-bytes".getBytes(StandardCharsets.UTF_8)
+        );
+        ClaimDocumentDto uploaded = decoupledService.uploadDocument(ownedClaim.getId(), file);
+        assertThat(events).containsExactly(
+                "read-tx:start", "read-tx:end",
+                "storage:store",
+                "write-tx:start", "write-tx:end"
+        );
+
+        events.clear();
+        decoupledService.downloadDocument(ownedClaim.getId(), uploaded.id());
+        assertThat(events).containsExactly(
+                "read-tx:start", "read-tx:end",
+                "storage:load"
+        );
+
+        failSave.set(true);
+        assertThatThrownBy(() -> decoupledService.uploadDocument(ownedClaim.getId(), file))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(deletedUris).hasSize(1);
     }
 
     private static void authenticateAs(UUID id, String name, String email, UserRole role) {

@@ -67,6 +67,17 @@ public class LocalDocumentStorageAdapter implements DocumentStoragePort {
         }
     }
 
+    @Override
+    public void delete(String storageUri) {
+        StoragePathSupport.GcsLocation location = StoragePathSupport.parseStorageUri(storageUri);
+        Path targetPath = resolveSafePath(location.objectKey());
+        try {
+            Files.deleteIfExists(targetPath);
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Failed to delete stored document at " + targetPath, ex);
+        }
+    }
+
     private Path resolveSafePath(String objectKey) {
         Path resolved = rootDirectory.resolve(objectKey).normalize();
         if (!resolved.startsWith(rootDirectory)) {

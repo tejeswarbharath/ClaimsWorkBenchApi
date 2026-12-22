@@ -49,8 +49,10 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -102,27 +104,69 @@ class ClaimControllerWebMvcTest {
     }
 
     @Test
-    void shouldRequireAuthenticationOnAllClaimsEndpoints() throws Exception {
+    void shouldReturn401ApiErrorForUnauthenticatedAndInvalidBearerCallsOnClaimsEndpoints() throws Exception {
+        UUID anyId = UUID.randomUUID();
+
         mockMvc.perform(get("/api/claims"))
                 .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.timestamp", notNullValue()))
                 .andExpect(jsonPath("$.status", is(401)))
+                .andExpect(jsonPath("$.error", is("Unauthorized")))
                 .andExpect(jsonPath("$.code", is("UNAUTHORIZED")))
                 .andExpect(jsonPath("$.path", is("/api/claims")));
 
         mockMvc.perform(get("/api/claims/summary"))
                 .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status", is(401)))
+                .andExpect(jsonPath("$.code", is("UNAUTHORIZED")))
+                .andExpect(jsonPath("$.path", is("/api/claims/summary")));
+
+        mockMvc.perform(get("/api/claims/{id}", anyId))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status", is(401)))
                 .andExpect(jsonPath("$.code", is("UNAUTHORIZED")));
 
         mockMvc.perform(post("/api/claims")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(validPayload("UK", null)))
                 .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status", is(401)))
                 .andExpect(jsonPath("$.code", is("UNAUTHORIZED")));
+
+        mockMvc.perform(put("/api/claims/{id}", anyId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer invalid.jwt.token")
+                        .header(HttpHeaders.IF_MATCH, "\"0\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validPayload("UK", null)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status", is(401)))
+                .andExpect(jsonPath("$.code", is("UNAUTHORIZED")))
+                .andExpect(jsonPath("$.message", is("Invalid or expired authentication token")));
     }
 
     @Test
-    void shouldCreateReadListSummarizeAndUpdateClaimThroughSecurityChain() throws Exception {
-        MvcResult createdResult = mockMvc.perform(post("/api/claims")
+    void shouldValidateClaimFieldsOnPostAndReturn400ValidationError() throws Exception {
+        mockMvc.perform(post("/api/claims")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "",
+                                  "email": "not-an-email",
+                                  "market": "UK",
+                                  "estimatedTotalRepairCosts": -10.00
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status", is(400)))
+                .andExpect(jsonPath("$.code", is("VALIDATION_ERROR")))
+                .andExpect(jsonPath("$.path", is("/api/claims")))
+                .andExpect(jsonPath("$.fieldErrors", hasSize(greaterThanOrEqualTo(3))));
+    }
+
+    @Test
+    void shouldCreateReadListSummarizeAndUpdateClaimWithStrictOwnerScopingAndEtag() throws Exception {
+        MvcResult contributorCreated = mockMvc.perform(post("/api/claims")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(validPayload("UK", null)))
@@ -132,20 +176,40 @@ class ClaimControllerWebMvcTest {
                 .andExpect(jsonPath("$.ownerUserId", is(CONTRIBUTOR_ID.toString())))
                 .andExpect(jsonPath("$.currency", is("GBP")))
                 .andExpect(jsonPath("$.status", is("SUBMITTED")))
+                .andExpect(jsonPath("$.version", is(0)))
                 .andReturn();
 
-        String claimId = JsonPath.read(createdResult.getResponse().getContentAsString(), "$.id");
+        String contributorClaimId = JsonPath.read(contributorCreated.getResponse().getContentAsString(), "$.id");
 
-        mockMvc.perform(get("/api/claims/{id}", claimId)
+        mockMvc.perform(post("/api/claims")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validPayload("US", "USD")))
+                .andExpect(status().isCreated())
+                .andExpect(header().string(HttpHeaders.ETAG, "\"0\""))
+                .andExpect(jsonPath("$.ownerUserId", is(ADMIN_ID.toString())))
+                .andExpect(jsonPath("$.currency", is("USD")));
+
+        mockMvc.perform(get("/api/claims/{id}", contributorClaimId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
                 .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status", is(404)))
                 .andExpect(jsonPath("$.code", is("RESOURCE_NOT_FOUND")));
 
-        mockMvc.perform(get("/api/claims/{id}", claimId)
+        mockMvc.perform(put("/api/claims/{id}", contributorClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header(HttpHeaders.IF_MATCH, "\"0\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validPayload("UK", "GBP")))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status", is(404)))
+                .andExpect(jsonPath("$.code", is("RESOURCE_NOT_FOUND")));
+
+        mockMvc.perform(get("/api/claims/{id}", contributorClaimId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.ETAG, "\"0\""))
-                .andExpect(jsonPath("$.id", is(claimId)));
+                .andExpect(jsonPath("$.id", is(contributorClaimId)));
 
         mockMvc.perform(get("/api/claims")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
@@ -156,17 +220,21 @@ class ClaimControllerWebMvcTest {
                         .param("sort", "createdAt,desc"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content", hasSize(1)))
-                .andExpect(jsonPath("$.content[0].id", is(claimId)));
+                .andExpect(jsonPath("$.content[0].id", is(contributorClaimId)))
+                .andExpect(jsonPath("$.totalElements", is(1)));
 
         mockMvc.perform(get("/api/claims/summary")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalClaims", is(1)))
                 .andExpect(jsonPath("$.openClaimsCount", is(1)))
+                .andExpect(jsonPath("$.openEstimatedRepairCosts", is(3200.00)))
+                .andExpect(jsonPath("$.openTotalInsuredSum", is(45000.00)))
+                .andExpect(jsonPath("$.marketExposures", hasSize(1)))
                 .andExpect(jsonPath("$.marketExposures[0].market", is("UK")))
                 .andExpect(jsonPath("$.marketExposures[0].currency", is("GBP")));
 
-        mockMvc.perform(put("/api/claims/{id}", claimId)
+        mockMvc.perform(put("/api/claims/{id}", contributorClaimId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
                         .header(HttpHeaders.IF_MATCH, "\"0\"")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -177,7 +245,7 @@ class ClaimControllerWebMvcTest {
                 .andExpect(jsonPath("$.currency", is("USD")))
                 .andExpect(jsonPath("$.version", is(1)));
 
-        mockMvc.perform(put("/api/claims/{id}", claimId)
+        mockMvc.perform(put("/api/claims/{id}", contributorClaimId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
                         .header(HttpHeaders.IF_MATCH, "\"0\"")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -188,18 +256,20 @@ class ClaimControllerWebMvcTest {
     }
 
     @Test
-    void shouldEnforceContributorForbiddenEditAndSortWhitelist() throws Exception {
-        MvcResult createdResult = mockMvc.perform(post("/api/claims")
+    void shouldEnforceContributorForbiddenEditAdminAnyStatusEditAndValidationRules() throws Exception {
+        MvcResult contributorCreated = mockMvc.perform(post("/api/claims")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(validPayload("UK", "GBP")))
                 .andExpect(status().isCreated())
                 .andReturn();
 
-        UUID claimId = UUID.fromString(JsonPath.read(createdResult.getResponse().getContentAsString(), "$.id"));
-        claimStore.get(claimId).setStatus(ClaimStatus.PENDING_DIRECTOR_APPROVAL);
+        UUID contributorClaimId = UUID.fromString(
+                JsonPath.read(contributorCreated.getResponse().getContentAsString(), "$.id")
+        );
+        claimStore.get(contributorClaimId).setStatus(ClaimStatus.PENDING_DIRECTOR_APPROVAL);
 
-        mockMvc.perform(put("/api/claims/{id}", claimId)
+        mockMvc.perform(put("/api/claims/{id}", contributorClaimId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
                         .header(HttpHeaders.IF_MATCH, "\"0\"")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -207,6 +277,37 @@ class ClaimControllerWebMvcTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.status", is(403)))
                 .andExpect(jsonPath("$.code", is("FORBIDDEN")));
+
+        MvcResult adminCreated = mockMvc.perform(post("/api/claims")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validPayload("UK", "GBP")))
+                .andExpect(status().isCreated())
+                .andReturn();
+
+        UUID adminClaimId = UUID.fromString(
+                JsonPath.read(adminCreated.getResponse().getContentAsString(), "$.id")
+        );
+        claimStore.get(adminClaimId).setStatus(ClaimStatus.PENDING_FINANCE_APPROVAL);
+
+        mockMvc.perform(put("/api/claims/{id}", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header(HttpHeaders.IF_MATCH, "\"0\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validPayload("US", "USD")))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ETAG, "\"1\""))
+                .andExpect(jsonPath("$.status", is("PENDING_FINANCE_APPROVAL")))
+                .andExpect(jsonPath("$.editableByCurrentUser", is(true)));
+
+        mockMvc.perform(put("/api/claims/{id}", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header(HttpHeaders.IF_MATCH, "\"not-numeric\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validPayload("US", "USD")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status", is(400)))
+                .andExpect(jsonPath("$.code", is("BUSINESS_VALIDATION_ERROR")));
 
         mockMvc.perform(get("/api/claims")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)

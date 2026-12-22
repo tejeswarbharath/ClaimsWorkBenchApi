@@ -71,36 +71,75 @@ docker compose down -v
 
 | File | Purpose | Key Settings |
 | --- | --- | --- |
-| `api-app/src/main/resources/application.yml` | Base config with env var defaults | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `ddl-auto: validate`, Flyway (`classpath:db/migration`), Actuator (`health,info`), OpenAPI paths |
-| `api-app/src/main/resources/application-local.yml` | Local development (`local`) | Formatted SQL logging, `health.show-details: always`, Swagger UI enabled |
-| `api-app/src/main/resources/application-test.yml` | Automated tests (`test`) | `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD`, Swagger UI disabled |
+| `api-app/src/main/resources/application.yml` | Base config with env var defaults | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `ddl-auto: validate`, Flyway (`classpath:db/migration`), `app.security.jwt.*` (`JWT_SECRET`, `JWT_EXPIRATION_MINUTES`, `JWT_ISSUER`), `app.cors.allowed-origins`, `app.auth.seed-dummy-users: true`, Actuator (`health,info`), OpenAPI paths |
+| `api-app/src/main/resources/application-local.yml` | Local development (`local`) | Formatted SQL logging, `health.show-details: always`, Swagger UI enabled, local CORS (`localhost:4200`, `127.0.0.1:4200`), `app.auth.seed-dummy-users: true` |
+| `api-app/src/main/resources/application-test.yml` | Automated tests (`test`) | `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD`, Swagger UI disabled, test JWT settings, `app.auth.seed-dummy-users: false` |
+
+---
+
+## Authentication, Seeded Users & Claims API (Phase 2)
+
+### Seeded Dummy Users (`DummyUserSeeder`)
+When `app.auth.seed-dummy-users=true` (enabled in base and `local` profiles, disabled in `test`), startup idempotently seeds two BCrypt-hashed accounts:
+
+| Role | Name | Email | Password | Permissions |
+| --- | --- | --- | --- | --- |
+| `ADMIN` (`Admin`) | Aarav Mehta | `admin@protectyou.insure` | `Admin@123` | Can edit their own claims in any status |
+| `CONTRIBUTOR` (`Contributor`) | Maya Lin | `contributor@protectyou.insure` | `Contributor@123` | Can edit their own claims only while in `SUBMITTED` status |
+
+### JWT Login Flow (`/api/auth/*`)
+1. Authenticate via `POST /api/auth/login` (public) with `{ "email": "...", "password": "..." }` (email is trimmed and matched case-insensitively).
+2. Receive `LoginResponse`: `{ accessToken, tokenType: "Bearer", expiresInSeconds, user }`.
+3. Send `Authorization: Bearer <accessToken>` on protected routes (`/api/auth/me`, `/api/claims/**`).
+4. Verify current profile via `GET /api/auth/me` (authenticated). Unauthenticated, invalid, or expired Bearer calls return `401 Unauthorized` with the standard `ApiError` payload.
+
+### Owner-Scoped Claims Endpoints (`/api/claims/*`)
+All `/api/claims/**` endpoints strictly scope data to `ownerUserId == currentUser.id()` (accessing another user's claim returns `404 RESOURCE_NOT_FOUND`):
+
+| Method & Path | Purpose | Notable Behavior / Headers |
+| --- | --- | --- |
+| `POST /api/claims` | Create a new claim | Validates all 25 form fields + market/currency (auto-resolving currency if omitted), saves in `SUBMITTED`, publishes `ClaimCreatedDomainEvent` for initial `ClaimEvent` audit row; returns `201 Created`, `Location`, and `ETag` |
+| `GET /api/claims` | List owner's claims | Supports `search`, `status`, `market`, `asset`, `adjuster`, `page`, `size` (1–100), and whitelisted `sort` fields (e.g. `createdAt,desc`, `market,asc`, `claimantName,asc`) |
+| `GET /api/claims/summary` | Dashboard summary | Scoped JPQL `GROUP BY` aggregation returning status counts and open liability exposure grouped by market & currency |
+| `GET /api/claims/{id}` | Get claim details | Returns `ClaimDetailResponse` and `ETag: "<version>"` |
+| `PUT /api/claims/{id}` | Update claim details | Enforces role/status rules (`403 FORBIDDEN` for `CONTRIBUTOR` outside `SUBMITTED`) and optimistic locking via `If-Match` / `version`, returning updated `ETag` |
+
+### Optimistic Locking (`ETag` / `If-Match`)
+- `POST /api/claims`, `GET /api/claims/{id}`, and `PUT /api/claims/{id}` return `ETag: "<version>"` (starting at `"0"`).
+- `PUT /api/claims/{id}` requires an `If-Match` header (e.g., `If-Match: "0"`) and/or a non-negative `version` in the JSON body (if both are provided, they must match).
+- Missing, blank, or non-numeric `If-Match` returns `400 BUSINESS_VALIDATION_ERROR`; a stale version or concurrent update returns `409 CONFLICT`.
 
 ---
 
 ## Running & Building the API
 
-Build all modules from `ClaimsWorkBenchApi/`:
+Build and package all 8 Maven reactor modules from `ClaimsWorkBenchApi/`:
+
+```bash
+./mvnw clean package -DskipTests
+```
+
+Compile all modules including tests:
 
 ```bash
 ./mvnw clean test-compile
 ```
 
-Run unit and WebMvc slice tests across all modules (without requiring live Postgres):
+Run unit and WebMvc slice tests across all modules (without requiring live Postgres; use `.\mvnw.cmd` on Windows):
 
 ```bash
 ./mvnw test "-Dtest=!ClaimsWorkBenchApiApplicationTests" "-Dsurefire.failIfNoSpecifiedTests=false"
 ```
 
-Run the full test suite (requires PostgreSQL running with `claims_workbench_test` database):
+Run the full test suite including `ClaimsWorkBenchApiApplicationTests` (requires PostgreSQL running with `claims_workbench_test` database):
 
 ```bash
 ./mvnw test
 ```
 
-Package and run the thin `api-app` runner locally with the `local` profile:
+Run the packaged `api-app` locally with the `local` profile:
 
 ```bash
-./mvnw package -DskipTests
 java -jar api-app/target/api-app-0.0.1-SNAPSHOT.jar --spring.profiles.active=local
 ```
 
@@ -115,5 +154,5 @@ Or run via Maven on `api-app` after installing local modules:
 - **Actuator Health:** `http://localhost:8080/actuator/health`
 - **Swagger UI:** `http://localhost:8080/swagger-ui.html`
 - **OpenAPI JSON:** `http://localhost:8080/v3/api-docs`
-- **Reference Options:** `GET /api/meta/options` (6 markets + currencies and claim form enums), `GET /api/meta/markets/{code}`
+- **Public Auth & Metadata:** `POST /api/auth/login`, `GET /api/meta/options` (6 markets + currencies and claim form enums), `GET /api/meta/markets/{code}`
 - **Consistent Error Schema (`ApiError`):** All `4xx`/`5xx` errors return `{ timestamp, status, error, code, message, path, fieldErrors }` via `GlobalExceptionHandler`.

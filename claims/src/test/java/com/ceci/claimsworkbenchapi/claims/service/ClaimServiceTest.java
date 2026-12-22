@@ -38,6 +38,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
@@ -66,6 +67,8 @@ class ClaimServiceTest {
     private List<ClaimAggregateProjection> aggregateRows;
     private List<Object> publishedEvents;
     private Pageable lastCapturedPageable;
+    private UUID lastSummaryOwnerId;
+    private boolean simulateOptimisticLockConflictOnUpdate;
     private ClaimService claimService;
 
     @BeforeEach
@@ -116,9 +119,35 @@ class ClaimServiceTest {
 
         assertThat(created.id()).isNotNull();
         assertThat(created.ownerUserId()).isEqualTo(CONTRIBUTOR_ID);
+        assertThat(created.name()).isEqualTo("Alice Carter");
+        assertThat(created.email()).isEqualTo("alice@example.com");
+        assertThat(created.contactNumber()).isEqualTo("+447700900123");
+        assertThat(created.addressLine1()).isEqualTo("10 Fleet Street");
+        assertThat(created.addressLine2()).isEqualTo("Suite 4");
+        assertThat(created.city()).isEqualTo("London");
+        assertThat(created.pinCode()).isEqualTo("EC4Y 1AA");
+        assertThat(created.insuranceName()).isEqualTo("ProtectYou Motor Shield");
+        assertThat(created.insuranceType()).isEqualTo(InsuranceTier.PLATINUM_TIER);
         assertThat(created.market()).isEqualTo(Market.UK);
         assertThat(created.currency()).isEqualTo("GBP");
+        assertThat(created.claimingAsset()).isEqualTo(ClaimingAsset.CARS);
+        assertThat(created.incidentType()).isEqualTo(IncidentType.ROAD_ACCIDENT);
+        assertThat(created.incidentInspectionAuthority()).isEqualTo(InspectionAuthority.POLICE);
+        assertThat(created.incidentLocation()).isEqualTo("London A40");
+        assertThat(created.settlementType()).isEqualTo(SettlementType.CASHLESS_GARAGE_REPAIR);
+        assertThat(created.directorName()).isEqualTo("Elena Vance");
+        assertThat(created.directorEmail()).isEqualTo("elena@protectyou.insure");
+        assertThat(created.claimAdjusterName()).isEqualTo("Samir Patel");
+        assertThat(created.claimAdjusterEmail()).isEqualTo("samir@protectyou.insure");
+        assertThat(created.estimatedTotalRepairCosts()).isEqualByComparingTo("3200.00");
+        assertThat(created.totalInsuredSum()).isEqualByComparingTo("45000.00");
+        assertThat(created.partnerRepairCompany()).isEqualTo("Apex Motors");
+        assertThat(created.repairContactName()).isEqualTo("Tom Reed");
+        assertThat(created.repairContactNumber()).isEqualTo("+447700900456");
+        assertThat(created.repairContactEmail()).isEqualTo("tom@apexmotors.co.uk");
+        assertThat(created.repairCompanyFullAddress()).isEqualTo("22 Garage Lane, London");
         assertThat(created.status()).isEqualTo(ClaimStatus.SUBMITTED);
+        assertThat(created.statusDisplayName()).isEqualTo("Submitted");
         assertThat(created.version()).isEqualTo(0L);
         assertThat(created.editableByCurrentUser()).isTrue();
 
@@ -126,6 +155,7 @@ class ClaimServiceTest {
         ClaimCreatedDomainEvent event = (ClaimCreatedDomainEvent) publishedEvents.getFirst();
         assertThat(event.claimId()).isEqualTo(created.id());
         assertThat(event.actorUserId()).isEqualTo(CONTRIBUTOR_ID);
+        assertThat(event.comment()).isEqualTo("Claim submitted");
     }
 
     @Test
@@ -152,27 +182,43 @@ class ClaimServiceTest {
 
     @Test
     void shouldEnforceRoleAndStatusEditRulesForContributorVsAdmin() {
-        Claim contributorClaim = persistExistingClaim(contributor, ClaimStatus.PENDING_DIRECTOR_APPROVAL, 2L);
-        Claim adminClaim = persistExistingClaim(admin, ClaimStatus.PENDING_DIRECTOR_APPROVAL, 2L);
+        Claim contributorClaim = persistExistingClaim(contributor, ClaimStatus.SUBMITTED, 2L);
+        Claim adminClaim = persistExistingClaim(admin, ClaimStatus.SUBMITTED, 2L);
 
         authenticateAs(contributor);
-        assertThatThrownBy(() -> claimService.updateClaim(
-                contributorClaim.getId(),
-                sampleRequest(Market.UK, "GBP", null),
-                "\"2\""
-        ))
-                .isInstanceOf(ForbiddenOperationException.class);
+        for (ClaimStatus status : ClaimStatus.values()) {
+            contributorClaim.setStatus(status);
+            if (status == ClaimStatus.SUBMITTED) {
+                ClaimDetailResponse updated = claimService.updateClaim(
+                        contributorClaim.getId(),
+                        sampleRequest(Market.UK, "GBP", null),
+                        String.valueOf(contributorClaim.getVersion())
+                );
+                assertThat(updated.editableByCurrentUser()).isTrue();
+            } else {
+                assertThatThrownBy(() -> claimService.updateClaim(
+                        contributorClaim.getId(),
+                        sampleRequest(Market.UK, "GBP", null),
+                        "\"" + contributorClaim.getVersion() + "\""
+                ))
+                        .isInstanceOf(ForbiddenOperationException.class);
+            }
+        }
 
         authenticateAs(admin);
-        ClaimDetailResponse updated = claimService.updateClaim(
-                adminClaim.getId(),
-                sampleRequest(Market.EU, "EUR", null),
-                "\"2\""
-        );
-        assertThat(updated.market()).isEqualTo(Market.EU);
-        assertThat(updated.currency()).isEqualTo("EUR");
-        assertThat(updated.version()).isEqualTo(3L);
-        assertThat(updated.editableByCurrentUser()).isTrue();
+        for (ClaimStatus status : ClaimStatus.values()) {
+            adminClaim.setStatus(status);
+            long expectedNextVersion = adminClaim.getVersion() + 1L;
+            ClaimDetailResponse updated = claimService.updateClaim(
+                    adminClaim.getId(),
+                    sampleRequest(Market.EU, "EUR", null),
+                    "\"" + adminClaim.getVersion() + "\""
+            );
+            assertThat(updated.market()).isEqualTo(Market.EU);
+            assertThat(updated.currency()).isEqualTo("EUR");
+            assertThat(updated.version()).isEqualTo(expectedNextVersion);
+            assertThat(updated.editableByCurrentUser()).isTrue();
+        }
     }
 
     @Test
@@ -208,13 +254,22 @@ class ClaimServiceTest {
         ))
                 .isInstanceOf(ConflictException.class);
 
-        ClaimDetailResponse updated = claimService.updateClaim(
+        ClaimDetailResponse updatedWithBodyVersion = claimService.updateClaim(
                 created.id(),
                 sampleRequest(Market.IN, "INR", 0L),
-                "\"0\""
+                null
         );
-        assertThat(updated.version()).isEqualTo(1L);
-        assertThat(updated.currency()).isEqualTo("INR");
+        assertThat(updatedWithBodyVersion.version()).isEqualTo(1L);
+        assertThat(updatedWithBodyVersion.currency()).isEqualTo("INR");
+
+        simulateOptimisticLockConflictOnUpdate = true;
+        assertThatThrownBy(() -> claimService.updateClaim(
+                created.id(),
+                sampleRequest(Market.SG, "SGD", null),
+                "1"
+        ))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("concurrently");
     }
 
     @Test
@@ -270,6 +325,7 @@ class ClaimServiceTest {
 
         DashboardSummaryResponse summary = claimService.getDashboardSummary();
 
+        assertThat(lastSummaryOwnerId).isEqualTo(CONTRIBUTOR_ID);
         assertThat(summary.totalClaims()).isEqualTo(9L);
         assertThat(summary.openClaimsCount()).isEqualTo(4L);
         assertThat(summary.deniedClaimsCount()).isEqualTo(3L);
@@ -282,6 +338,16 @@ class ClaimServiceTest {
         assertThat(summary.marketExposures().get(0).estimatedRepairCosts()).isEqualByComparingTo("2000.00");
         assertThat(summary.marketExposures().get(1).market()).isEqualTo(Market.US);
         assertThat(summary.marketExposures().get(1).openClaimCount()).isEqualTo(1L);
+
+        aggregateRows.clear();
+        authenticateAs(admin);
+        DashboardSummaryResponse emptySummary = claimService.getDashboardSummary();
+        assertThat(lastSummaryOwnerId).isEqualTo(ADMIN_ID);
+        assertThat(emptySummary.totalClaims()).isZero();
+        assertThat(emptySummary.openClaimsCount()).isZero();
+        assertThat(emptySummary.openEstimatedRepairCosts()).isEqualByComparingTo("0");
+        assertThat(emptySummary.openTotalInsuredSum()).isEqualByComparingTo("0");
+        assertThat(emptySummary.marketExposures()).isEmpty();
     }
 
     private Claim persistExistingClaim(UserAccount owner, ClaimStatus status, long version) {
@@ -446,6 +512,9 @@ class ClaimServiceTest {
                                 claim.setCreatedAt(now);
                                 claim.setUpdatedAt(now);
                             } else {
+                                if (simulateOptimisticLockConflictOnUpdate) {
+                                    throw new ObjectOptimisticLockingFailureException(Claim.class, claim.getId());
+                                }
                                 claim.setVersion(claim.getVersion() + 1L);
                                 claim.setUpdatedAt(now);
                             }
@@ -469,7 +538,10 @@ class ClaimServiceTest {
                             }
                             throw new UnsupportedOperationException("Unexpected findAll signature");
                         }
-                        case "aggregateSummaryByOwnerUserId" -> aggregateRows;
+                        case "aggregateSummaryByOwnerUserId" -> {
+                            lastSummaryOwnerId = (UUID) args[0];
+                            yield aggregateRows;
+                        }
                         default -> throw new UnsupportedOperationException(
                                 "Unexpected ClaimRepository method: " + method.getName()
                         );

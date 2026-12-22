@@ -1,45 +1,48 @@
 package com.ceci.claimsworkbenchapi;
 
 import com.ceci.claimsworkbenchapi.claims.controller.ClaimMetaController;
-import com.ceci.claimsworkbenchapi.claims.dto.ClaimFormOptionsResponse;
-import com.ceci.claimsworkbenchapi.claims.dto.MarketOptionDto;
+import com.ceci.claimsworkbenchapi.claims.entity.MarketReference;
+import com.ceci.claimsworkbenchapi.claims.mapper.ClaimMetaMapper;
+import com.ceci.claimsworkbenchapi.claims.repository.MarketReferenceRepository;
 import com.ceci.claimsworkbenchapi.claims.service.ClaimMetaService;
 import com.ceci.claimsworkbenchapi.common.exception.GlobalExceptionHandler;
-import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.TestExecutionListeners;
+import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
+import org.springframework.test.context.support.DirtiesContextTestExecutionListener;
+import org.springframework.test.context.web.ServletTestExecutionListener;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
+import java.util.Optional;
 
 import static org.hamcrest.Matchers.is;
-import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(controllers = ClaimMetaController.class)
-@Import(GlobalExceptionHandler.class)
+@Import({GlobalExceptionHandler.class, ClaimMetaService.class, ClaimMetaMapper.class, ClaimMetaWebMvcTest.StubConfig.class})
+@TestExecutionListeners(
+        listeners = {
+                ServletTestExecutionListener.class,
+                DependencyInjectionTestExecutionListener.class,
+                DirtiesContextTestExecutionListener.class
+        },
+        mergeMode = TestExecutionListeners.MergeMode.REPLACE_DEFAULTS
+)
 class ClaimMetaWebMvcTest {
 
     @Autowired
     private MockMvc mockMvc;
 
-    @MockitoBean
-    private ClaimMetaService claimMetaService;
-
     @Test
     void shouldExposeMetaOptionsAndConsistent404ErrorThroughSpringBootWebMvc() throws Exception {
-        when(claimMetaService.getFormOptions()).thenReturn(new ClaimFormOptionsResponse(
-                List.of(new MarketOptionDto("UK", "United Kingdom", "Europe", "GBP")),
-                List.of(), List.of(), List.of(), List.of(), List.of(), List.of()
-        ));
-        when(claimMetaService.getMarketByCode("UNKNOWN"))
-                .thenThrow(new ResourceNotFoundException("Active market not found: UNKNOWN"));
-
         mockMvc.perform(get("/api/meta/options"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.markets[0].currencyCode", is("GBP")));
@@ -48,5 +51,30 @@ class ClaimMetaWebMvcTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code", is("RESOURCE_NOT_FOUND")))
                 .andExpect(jsonPath("$.status", is(404)));
+    }
+
+    @TestConfiguration
+    static class StubConfig {
+        @Bean
+        MarketReferenceRepository marketReferenceRepository() {
+            MarketReference uk = MarketReference.builder()
+                    .code("UK")
+                    .name("United Kingdom")
+                    .region("Europe")
+                    .currencyCode("GBP")
+                    .active(true)
+                    .build();
+            return new MarketReferenceRepository() {
+                @Override
+                public List<MarketReference> findByActiveTrueOrderByCodeAsc() {
+                    return List.of(uk);
+                }
+
+                @Override
+                public Optional<MarketReference> findById(String code) {
+                    return "UK".equals(code) ? Optional.of(uk) : Optional.empty();
+                }
+            };
+        }
     }
 }

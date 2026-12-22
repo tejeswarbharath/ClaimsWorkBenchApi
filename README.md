@@ -88,7 +88,7 @@ Build all modules from `ClaimsWorkBenchApi/`:
 Run unit and WebMvc slice tests across all modules (without requiring live Postgres):
 
 ```bash
-./mvnw test "-Dtest=!ClaimsWorkBenchApiApplicationTests"
+./mvnw test "-Dtest=!ClaimsWorkBenchApiApplicationTests" "-Dsurefire.failIfNoSpecifiedTests=false"
 ```
 
 Run the full test suite (requires PostgreSQL running with `claims_workbench_test` database):

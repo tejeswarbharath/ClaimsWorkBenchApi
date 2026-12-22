@@ -12,52 +12,23 @@ import com.ceci.claimsworkbenchapi.claims.entity.SettlementType;
 import com.ceci.claimsworkbenchapi.claims.mapper.ClaimMetaMapper;
 import com.ceci.claimsworkbenchapi.claims.repository.MarketReferenceRepository;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.when;
 
-@ExtendWith(MockitoExtension.class)
 class ClaimMetaServiceTest {
-
-    @Mock
-    private MarketReferenceRepository marketReferenceRepository;
-
-    private ClaimMetaService claimMetaService;
-
-    @BeforeEach
-    void setUp() {
-        claimMetaService = new ClaimMetaService(marketReferenceRepository, new ClaimMetaMapper());
-    }
 
     @Test
     void shouldReturnDatabaseMarketsAndAllFormEnums() {
-        MarketReference us = MarketReference.builder()
-                .code("US")
-                .name("United States")
-                .region("North America")
-                .currencyCode("USD")
-                .active(true)
-                .build();
-        MarketReference uk = MarketReference.builder()
-                .code("UK")
-                .name("United Kingdom")
-                .region("Europe")
-                .currencyCode("GBP")
-                .active(true)
-                .build();
+        MarketReference us = market("US", "United States", "North America", "USD", true);
+        MarketReference uk = market("UK", "United Kingdom", "Europe", "GBP", true);
+        ClaimMetaService service = new ClaimMetaService(stubRepo(List.of(uk, us)), new ClaimMetaMapper());
 
-        when(marketReferenceRepository.findByActiveTrueOrderByCodeAsc()).thenReturn(List.of(uk, us));
-
-        ClaimFormOptionsResponse options = claimMetaService.getFormOptions();
+        ClaimFormOptionsResponse options = service.getFormOptions();
 
         assertThat(options.markets()).extracting(MarketOptionDto::code).containsExactly("UK", "US");
         assertThat(options.insuranceTiers()).hasSize(InsuranceTier.values().length);
@@ -70,9 +41,9 @@ class ClaimMetaServiceTest {
 
     @Test
     void shouldFallbackToSixEnumMarketsWhenLookupTableEmpty() {
-        when(marketReferenceRepository.findByActiveTrueOrderByCodeAsc()).thenReturn(List.of());
+        ClaimMetaService service = new ClaimMetaService(stubRepo(List.of()), new ClaimMetaMapper());
 
-        ClaimFormOptionsResponse options = claimMetaService.getFormOptions();
+        ClaimFormOptionsResponse options = service.getFormOptions();
 
         assertThat(options.markets()).hasSize(6);
         assertThat(options.markets()).extracting(MarketOptionDto::currencyCode)
@@ -81,17 +52,10 @@ class ClaimMetaServiceTest {
 
     @Test
     void shouldNormalizeCodeWhenFetchingActiveMarket() {
-        MarketReference india = MarketReference.builder()
-                .code("IN")
-                .name("India")
-                .region("Asia Pacific")
-                .currencyCode("INR")
-                .active(true)
-                .build();
+        MarketReference india = market("IN", "India", "Asia Pacific", "INR", true);
+        ClaimMetaService service = new ClaimMetaService(stubRepo(List.of(india)), new ClaimMetaMapper());
 
-        when(marketReferenceRepository.findById("IN")).thenReturn(Optional.of(india));
-
-        MarketOptionDto result = claimMetaService.getMarketByCode(" in ");
+        MarketOptionDto result = service.getMarketByCode(" in ");
 
         assertThat(result.code()).isEqualTo("IN");
         assertThat(result.currencyCode()).isEqualTo("INR");
@@ -99,19 +63,36 @@ class ClaimMetaServiceTest {
 
     @Test
     void shouldThrowResourceNotFoundForUnknownOrInactiveMarket() {
-        MarketReference inactive = MarketReference.builder()
-                .code("ZZ")
-                .name("Test")
-                .region("Test")
-                .currencyCode("ZZZ")
-                .active(false)
-                .build();
-        when(marketReferenceRepository.findById("ZZ")).thenReturn(Optional.of(inactive));
-        when(marketReferenceRepository.findById("NOPE")).thenReturn(Optional.empty());
+        MarketReference inactive = market("ZZ", "Test", "Test", "ZZZ", false);
+        ClaimMetaService service = new ClaimMetaService(stubRepo(List.of(inactive)), new ClaimMetaMapper());
 
-        assertThatThrownBy(() -> claimMetaService.getMarketByCode("ZZ"))
+        assertThatThrownBy(() -> service.getMarketByCode("ZZ"))
                 .isInstanceOf(ResourceNotFoundException.class);
-        assertThatThrownBy(() -> claimMetaService.getMarketByCode("NOPE"))
+        assertThatThrownBy(() -> service.getMarketByCode("NOPE"))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    private static MarketReferenceRepository stubRepo(List<MarketReference> rows) {
+        return new MarketReferenceRepository() {
+            @Override
+            public List<MarketReference> findByActiveTrueOrderByCodeAsc() {
+                return rows.stream().filter(MarketReference::isActive).toList();
+            }
+
+            @Override
+            public Optional<MarketReference> findById(String code) {
+                return rows.stream().filter(m -> m.getCode().equals(code)).findFirst();
+            }
+        };
+    }
+
+    private static MarketReference market(String code, String name, String region, String currency, boolean active) {
+        return MarketReference.builder()
+                .code(code)
+                .name(name)
+                .region(region)
+                .currencyCode(currency)
+                .active(active)
+                .build();
     }
 }

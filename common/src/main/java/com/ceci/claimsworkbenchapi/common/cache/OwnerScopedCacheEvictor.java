@@ -76,6 +76,32 @@ public class OwnerScopedCacheEvictor {
         recordEviction("document");
     }
 
+    /**
+     * Evicts workbench-wide summary/list caches and per-viewer detail/event entries for a mutated claim
+     * so both Admin and Contributor immediately observe updates created or approved by either role.
+     */
+    public void evictOnWorkbenchClaimMutation(UUID claimId) {
+        if (claimId == null) {
+            return;
+        }
+        evictByClaimId(CacheNames.CLAIMS_DETAIL, claimId);
+        evictByClaimId(CacheNames.WORKFLOW_EVENTS, claimId);
+        clearCache(CacheNames.CLAIMS_SUMMARY);
+        clearCache(CacheNames.CLAIMS_LIST);
+        recordEviction("claim");
+    }
+
+    /**
+     * Evicts per-viewer document list cache entries for the given claim across all viewers.
+     */
+    public void evictOnWorkbenchDocumentMutation(UUID claimId) {
+        if (claimId == null) {
+            return;
+        }
+        evictByClaimId(CacheNames.DOCUMENTS_LIST, claimId);
+        recordEviction("document");
+    }
+
     public void evictOwnerScopedEntries(String cacheName, UUID ownerUserId) {
         if (cacheManager == null || ownerUserId == null) {
             return;
@@ -93,6 +119,35 @@ public class OwnerScopedCacheEvictor {
             return;
         }
         cache.clear();
+    }
+
+    private void evictByClaimId(String cacheName, UUID claimId) {
+        if (cacheManager == null || claimId == null) {
+            return;
+        }
+        Cache cache = cacheManager.getCache(cacheName);
+        if (cache == null) {
+            return;
+        }
+        if (cache instanceof CaffeineCache caffeineCache) {
+            caffeineCache.getNativeCache()
+                    .asMap()
+                    .keySet()
+                    .removeIf(key -> key instanceof OwnerClaimCacheKey claimKey
+                            && claimId.equals(claimKey.claimId()));
+            return;
+        }
+        cache.clear();
+    }
+
+    private void clearCache(String cacheName) {
+        if (cacheManager == null) {
+            return;
+        }
+        Cache cache = cacheManager.getCache(cacheName);
+        if (cache != null) {
+            cache.clear();
+        }
     }
 
     private void recordEviction(String scope) {

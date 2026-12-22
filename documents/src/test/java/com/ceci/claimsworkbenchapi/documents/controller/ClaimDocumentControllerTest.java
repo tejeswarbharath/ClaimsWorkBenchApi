@@ -178,6 +178,9 @@ class ClaimDocumentControllerTest {
                             default -> null;
                         };
                     }
+                    if ("findWithDetailsById".equals(method.getName())) {
+                        return Optional.ofNullable(claims.get((UUID) args[0]));
+                    }
                     if ("findByIdAndOwnerUserId".equals(method.getName())) {
                         UUID id = (UUID) args[0];
                         UUID ownerId = (UUID) args[1];
@@ -213,6 +216,18 @@ class ClaimDocumentControllerTest {
                             }
                             docStore.put(doc.getId(), doc);
                             yield doc;
+                        }
+                        case "findByClaimIdOrderByUploadedAtDesc" -> {
+                            UUID cId = (UUID) args[0];
+                            yield docStore.values().stream()
+                                    .filter(d -> Objects.equals(d.getClaim().getId(), cId))
+                                    .toList();
+                        }
+                        case "findByIdAndClaimId" -> {
+                            UUID docId = (UUID) args[0];
+                            UUID cId = (UUID) args[1];
+                            yield Optional.ofNullable(docStore.get(docId))
+                                    .filter(d -> Objects.equals(d.getClaim().getId(), cId));
                         }
                         case "findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc" -> {
                             UUID cId = (UUID) args[0];

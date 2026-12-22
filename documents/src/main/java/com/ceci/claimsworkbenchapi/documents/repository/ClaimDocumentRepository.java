@@ -11,6 +11,14 @@ import java.util.UUID;
 public interface ClaimDocumentRepository extends JpaRepository<ClaimDocument, UUID> {
 
     @EntityGraph(attributePaths = {"uploadedByUser"})
+    List<ClaimDocument> findByClaimIdOrderByUploadedAtDesc(UUID claimId);
+
+    @EntityGraph(attributePaths = {"uploadedByUser"})
+    Optional<ClaimDocument> findByIdAndClaimId(UUID id, UUID claimId);
+
+    boolean existsByClaimId(UUID claimId);
+
+    @EntityGraph(attributePaths = {"uploadedByUser"})
     List<ClaimDocument> findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc(UUID claimId, UUID ownerUserId);
 
     @EntityGraph(attributePaths = {"uploadedByUser"})

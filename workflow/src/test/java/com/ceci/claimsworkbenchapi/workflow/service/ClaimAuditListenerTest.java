@@ -51,6 +51,11 @@ class ClaimAuditListenerTest {
             }
 
             @Override
+            public List<ClaimEvent> findByClaimIdOrderByCreatedAtAsc(UUID cId) {
+                return List.of();
+            }
+
+            @Override
             public List<ClaimEvent> findByClaimIdAndClaimOwnerUserIdOrderByCreatedAtAsc(UUID cId, UUID ownerUserId) {
                 return List.of();
             }

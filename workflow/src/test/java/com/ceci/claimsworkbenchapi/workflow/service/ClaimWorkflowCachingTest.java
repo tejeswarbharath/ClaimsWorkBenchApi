@@ -21,8 +21,10 @@ import com.ceci.claimsworkbenchapi.common.cache.CacheConfig;
 import com.ceci.claimsworkbenchapi.common.cache.CacheNames;
 import com.ceci.claimsworkbenchapi.common.cache.OwnerClaimCacheKey;
 import com.ceci.claimsworkbenchapi.common.cache.OwnerScopedCacheEvictor;
+import com.ceci.claimsworkbenchapi.common.cache.OwnerScopedCacheKey;
 import com.ceci.claimsworkbenchapi.common.cache.OwnerSummaryCacheKey;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
+import com.ceci.claimsworkbenchapi.documents.entity.ClaimDocument;
 import com.ceci.claimsworkbenchapi.documents.repository.ClaimDocumentRepository;
 import com.ceci.claimsworkbenchapi.notifications.service.ClaimNotificationPort;
 import com.ceci.claimsworkbenchapi.workflow.dto.ClaimEventResponse;
@@ -78,18 +80,20 @@ class ClaimWorkflowCachingTest {
             assertThat(workflowService.listClaimEvents(backend.claim.getId())).isEmpty();
             assertThat(backend.eventQueries.get()).isEqualTo(1);
 
+            // Mutual visibility lets Admin view Contributor's timeline cleanly; missing claim still throws 404
             authenticateAs(backend.other);
-            assertThatThrownBy(() -> workflowService.listClaimEvents(backend.claim.getId()))
+            assertThat(workflowService.listClaimEvents(backend.claim.getId())).isEmpty();
+            assertThat(backend.eventQueries.get()).isEqualTo(2);
+            assertThatThrownBy(() -> workflowService.listClaimEvents(UUID.randomUUID()))
                     .isInstanceOf(ResourceNotFoundException.class);
-            assertThat(backend.eventQueries.get()).isEqualTo(1);
 
-            // Pre-populate stale claim detail & summary caches for owner and another user
+            // Pre-populate stale caches for both owner and Admin plus shared workbench summary
             cacheManager.getCache(CacheNames.CLAIMS_DETAIL)
-                    .put(new OwnerClaimCacheKey(OWNER_ID, backend.claim.getId()), "stale-detail");
+                    .put(new OwnerClaimCacheKey(OWNER_ID, backend.claim.getId()), "stale-owner-detail");
+            cacheManager.getCache(CacheNames.CLAIMS_DETAIL)
+                    .put(new OwnerClaimCacheKey(OTHER_ID, backend.claim.getId()), "stale-admin-detail");
             cacheManager.getCache(CacheNames.CLAIMS_SUMMARY)
-                    .put(new OwnerSummaryCacheKey(OWNER_ID), "stale-summary");
-            cacheManager.getCache(CacheNames.CLAIMS_SUMMARY)
-                    .put(new OwnerSummaryCacheKey(OTHER_ID), "other-user-summary");
+                    .put(new OwnerSummaryCacheKey(OwnerScopedCacheKey.SHARED_WORKBENCH_ID), "stale-summary");
 
             authenticateAs(backend.owner);
             workflowService.executeAction(
@@ -100,15 +104,19 @@ class ClaimWorkflowCachingTest {
 
             assertThat(cacheManager.getCache(CacheNames.CLAIMS_DETAIL)
                     .get(new OwnerClaimCacheKey(OWNER_ID, backend.claim.getId()))).isNull();
+            assertThat(cacheManager.getCache(CacheNames.CLAIMS_DETAIL)
+                    .get(new OwnerClaimCacheKey(OTHER_ID, backend.claim.getId()))).isNull();
             assertThat(cacheManager.getCache(CacheNames.CLAIMS_SUMMARY)
-                    .get(new OwnerSummaryCacheKey(OWNER_ID))).isNull();
-            assertThat(cacheManager.getCache(CacheNames.CLAIMS_SUMMARY)
-                    .get(new OwnerSummaryCacheKey(OTHER_ID), String.class)).isEqualTo("other-user-summary");
+                    .get(new OwnerSummaryCacheKey(OwnerScopedCacheKey.SHARED_WORKBENCH_ID))).isNull();
 
             List<ClaimEventResponse> updatedEvents = workflowService.listClaimEvents(backend.claim.getId());
             assertThat(updatedEvents).hasSize(1);
             assertThat(updatedEvents.getFirst().toStatus()).isEqualTo(ClaimStatus.PENDING_DIRECTOR_APPROVAL);
-            assertThat(backend.eventQueries.get()).isEqualTo(2);
+            assertThat(backend.eventQueries.get()).isEqualTo(3);
+
+            authenticateAs(backend.other);
+            assertThat(workflowService.listClaimEvents(backend.claim.getId())).hasSize(1);
+            assertThat(backend.eventQueries.get()).isEqualTo(4);
         }
     }
 
@@ -158,8 +166,19 @@ class ClaimWorkflowCachingTest {
         }
 
         @Bean
-        ClaimDocumentRepository claimDocumentRepository() {
-            return InMemoryWorkflowBackend.proxy(ClaimDocumentRepository.class, (proxy, method, args) -> List.of());
+        ClaimDocumentRepository claimDocumentRepository(InMemoryWorkflowBackend backend) {
+            ClaimDocument seedDoc = ClaimDocument.builder()
+                    .id(UUID.randomUUID())
+                    .claim(backend.claim)
+                    .fileName("police-report.pdf")
+                    .contentType("application/pdf")
+                    .sizeBytes(512L)
+                    .storageUri("gs://protectyou-claims-documents/claims/" + backend.claim.getId() + "/police-report.pdf")
+                    .consoleUrl("https://console.cloud.google.com/storage/browser/_details/protectyou-claims-documents")
+                    .uploadedByUser(backend.owner)
+                    .uploadedAt(Instant.now())
+                    .build();
+            return InMemoryWorkflowBackend.proxy(ClaimDocumentRepository.class, (proxy, method, args) -> List.of(seedDoc));
         }
 
         @Bean
@@ -262,6 +281,10 @@ class ClaimWorkflowCachingTest {
 
         ClaimRepository claimRepository() {
             return proxy(ClaimRepository.class, (proxy, method, args) -> switch (method.getName()) {
+                        case "findWithDetailsById" -> {
+                            UUID cid = (UUID) args[0];
+                            yield claim.getId().equals(cid) ? Optional.of(claim) : Optional.empty();
+                        }
                         case "findWithDetailsByIdAndOwnerUserId" -> {
                             UUID cid = (UUID) args[0];
                             UUID oid = (UUID) args[1];
@@ -301,6 +324,15 @@ class ClaimWorkflowCachingTest {
                 @Override
                 public Optional<ClaimEvent> findById(UUID id) {
                     return events.stream().filter(e -> e.getId().equals(id)).findFirst();
+                }
+
+                @Override
+                public List<ClaimEvent> findByClaimIdOrderByCreatedAtAsc(UUID claimId) {
+                    eventQueries.incrementAndGet();
+                    return events.stream()
+                            .filter(e -> e.getClaim().getId().equals(claimId))
+                            .sorted(Comparator.comparing(ClaimEvent::getCreatedAt))
+                            .toList();
                 }
 
                 @Override

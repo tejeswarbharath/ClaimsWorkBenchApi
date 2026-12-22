@@ -29,11 +29,11 @@ public class DocumentReadCacheService {
     )
     @Transactional(readOnly = true)
     public List<ClaimDocumentDto> listDocuments(AuthenticatedUser currentUser, UUID claimId) {
-        claimRepository.findByIdAndOwnerUserId(claimId, currentUser.id())
+        claimRepository.findWithDetailsById(claimId)
                 .orElseThrow(() -> new ResourceNotFoundException("Claim not found: " + claimId));
 
         return claimDocumentRepository
-                .findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc(claimId, currentUser.id())
+                .findByClaimIdOrderByUploadedAtDesc(claimId)
                 .stream()
                 .map(claimDocumentMapper::toDto)
                 .toList();

@@ -1,8 +1,8 @@
 spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/claims_workbench}
-    username: ${DB_USERNAME:claims_user}
-    password: ${DB_PASSWORD:claims_pass}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:test}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: ${DB_POOL_MAX_SIZE:15}

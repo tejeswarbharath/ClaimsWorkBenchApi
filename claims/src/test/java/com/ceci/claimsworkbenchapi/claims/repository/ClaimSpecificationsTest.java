@@ -39,6 +39,17 @@ class ClaimSpecificationsTest {
     }
 
     @Test
+    void shouldOmitOwnerFilterWhenOwnerUserIdIsNullForSharedWorkbenchViews() {
+        CriteriaRecorder recorder = new CriteriaRecorder();
+
+        Specification<Claim> spec = ClaimSpecifications.withFilters(null, "   ", ClaimStatus.SUBMITTED, null, null, null);
+        Predicate result = spec.toPredicate(recorder.root(), recorder.query(), recorder.cb());
+
+        assertThat(result).isNotNull();
+        assertThat(recorder.equalsPredicates).containsExactly("status=SUBMITTED");
+    }
+
+    @Test
     void shouldBuildAllFiltersEscapeWildcardsAndMatchUuidSearch() {
         UUID ownerId = UUID.randomUUID();
         UUID searchUuid = UUID.randomUUID();

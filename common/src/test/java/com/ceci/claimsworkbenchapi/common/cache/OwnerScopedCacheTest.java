@@ -94,6 +94,24 @@ class OwnerScopedCacheTest {
                     .isEqualTo(1.0d);
             assertThat(meterRegistry.find("cache.size").tag("cache", CacheNames.CLAIMS_DETAIL).gauge())
                     .isNotNull();
+
+            // Shared workbench eviction clears claimA across ALL viewers while keeping unrelated claimB docs
+            detailCache.put(detailKeyA, "a");
+            detailCache.put(detailKeyB, "b");
+            summaryCache.put(new OwnerSummaryCacheKey(OwnerScopedCacheKey.SHARED_WORKBENCH_ID), "shared-summary");
+            documentsCache.put(new OwnerClaimCacheKey(userA, claimA), "a-docs");
+            documentsCache.put(new OwnerClaimCacheKey(userB, claimA), "b-on-a-docs");
+            documentsCache.put(new OwnerClaimCacheKey(userB, claimB), "b-on-b-docs");
+
+            evictor.evictOnWorkbenchClaimMutation(claimA);
+            assertThat(detailCache.get(detailKeyA)).isNull();
+            assertThat(detailCache.get(detailKeyB)).isNull();
+            assertThat(summaryCache.get(new OwnerSummaryCacheKey(OwnerScopedCacheKey.SHARED_WORKBENCH_ID))).isNull();
+
+            evictor.evictOnWorkbenchDocumentMutation(claimA);
+            assertThat(documentsCache.get(new OwnerClaimCacheKey(userA, claimA))).isNull();
+            assertThat(documentsCache.get(new OwnerClaimCacheKey(userB, claimA))).isNull();
+            assertThat(documentsCache.get(new OwnerClaimCacheKey(userB, claimB), String.class)).isEqualTo("b-on-b-docs");
         }
     }
 

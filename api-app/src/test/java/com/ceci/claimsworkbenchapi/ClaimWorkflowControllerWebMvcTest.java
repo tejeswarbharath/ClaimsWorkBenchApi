@@ -19,6 +19,7 @@ import com.ceci.claimsworkbenchapi.claims.entity.SettlementType;
 import com.ceci.claimsworkbenchapi.claims.mapper.ClaimMapper;
 import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
 import com.ceci.claimsworkbenchapi.common.exception.GlobalExceptionHandler;
+import com.ceci.claimsworkbenchapi.documents.entity.ClaimDocument;
 import com.ceci.claimsworkbenchapi.documents.repository.ClaimDocumentRepository;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationType;
@@ -129,6 +130,17 @@ class ClaimWorkflowControllerWebMvcTest {
 
     @Test
     void executesWorkflowActionAndListsImmutableEventsWithOwnerScoping() throws Exception {
+        // Submitting to Director without a supporting document returns 400 validation error
+        UUID noDocClaimId = store.seedClaim(CONTRIBUTOR_ID, ClaimStatus.SUBMITTED, 0L);
+        mockMvc.perform(post("/api/claims/{id}/workflow/actions", noDocClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
+                        .header(HttpHeaders.IF_MATCH, "\"0\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"SUBMIT_TO_DIRECTOR\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code", is("BUSINESS_VALIDATION_ERROR")));
+
+        store.seedDocument(contributorClaimId, "evidence.pdf");
         mockMvc.perform(post("/api/claims/{id}/workflow/actions", contributorClaimId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
                         .header(HttpHeaders.IF_MATCH, "\"0\"")
@@ -149,8 +161,22 @@ class ClaimWorkflowControllerWebMvcTest {
                 .andExpect(jsonPath("$[0].toStatus", is("PENDING_DIRECTOR_APPROVAL")))
                 .andExpect(jsonPath("$[0].comment", is("Verified estimates")));
 
-        // Admin cannot access Contributor's claim timeline or workflow actions -> 404
+        // Admin CAN view Contributor claim timeline and approve Contributor's claim cleanly
         mockMvc.perform(get("/api/claims/{id}/events", contributorClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)));
+
+        mockMvc.perform(post("/api/claims/{id}/workflow/actions", contributorClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header(HttpHeaders.IF_MATCH, "\"1\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"DIRECTOR_APPROVE\",\"comment\":\"Admin reviewed Contributor claim\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.claim.status", is("PENDING_FINANCE_APPROVAL")));
+
+        // Unknown claim returns 404
+        mockMvc.perform(get("/api/claims/{id}/events", UUID.randomUUID())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code", is("RESOURCE_NOT_FOUND")));
@@ -186,14 +212,18 @@ class ClaimWorkflowControllerWebMvcTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code", is("BUSINESS_VALIDATION_ERROR")));
 
-        // Cross-user POST transition -> 404
+        // Contributor can view Admin claim timeline, but workflow transition on Admin claim is forbidden -> 403
+        mockMvc.perform(get("/api/claims/{id}/events", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken))
+                .andExpect(status().isOk());
+
         mockMvc.perform(post("/api/claims/{id}/workflow/actions", adminClaimId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
                         .header(HttpHeaders.IF_MATCH, "\"1\"")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"action\":\"DIRECTOR_APPROVE\"}"))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code", is("RESOURCE_NOT_FOUND")));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code", is("FORBIDDEN")));
 
         // 1. Director Approve -> PENDING_FINANCE_APPROVAL (v2)
         mockMvc.perform(post("/api/claims/{id}/workflow/actions", adminClaimId)
@@ -295,6 +325,9 @@ class ClaimWorkflowControllerWebMvcTest {
         @Bean
         ClaimRepository claimRepository(InMemoryStore store) {
             return proxy(ClaimRepository.class, (method, args) -> {
+                if ("findWithDetailsById".equals(method.getName())) {
+                    return Optional.ofNullable(store.claims.get((UUID) args[0]));
+                }
                 if ("findWithDetailsByIdAndOwnerUserId".equals(method.getName())) {
                     UUID claimId = (UUID) args[0];
                     UUID ownerId = (UUID) args[1];
@@ -340,6 +373,14 @@ class ClaimWorkflowControllerWebMvcTest {
                 }
 
                 @Override
+                public List<ClaimEvent> findByClaimIdOrderByCreatedAtAsc(UUID claimId) {
+                    return store.events.stream()
+                            .filter(e -> e.getClaim().getId().equals(claimId))
+                            .sorted(Comparator.comparing(ClaimEvent::getCreatedAt))
+                            .toList();
+                }
+
+                @Override
                 public List<ClaimEvent> findByClaimIdAndClaimOwnerUserIdOrderByCreatedAtAsc(UUID claimId, UUID ownerUserId) {
                     return store.events.stream()
                             .filter(e -> e.getClaim().getId().equals(claimId)
@@ -351,10 +392,12 @@ class ClaimWorkflowControllerWebMvcTest {
         }
 
         @Bean
-        ClaimDocumentRepository claimDocumentRepository() {
+        ClaimDocumentRepository claimDocumentRepository(InMemoryStore store) {
             return proxy(ClaimDocumentRepository.class, (method, args) -> {
-                if ("findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc".equals(method.getName())) {
-                    return List.of();
+                if ("findByClaimIdOrderByUploadedAtDesc".equals(method.getName())
+                        || "findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc".equals(method.getName())) {
+                    UUID claimId = (UUID) args[0];
+                    return store.documentsByClaim.getOrDefault(claimId, List.of());
                 }
                 return null;
             });
@@ -394,12 +437,14 @@ class ClaimWorkflowControllerWebMvcTest {
         final Map<UUID, UserAccount> users = new ConcurrentHashMap<>();
         final Map<UUID, Claim> claims = new ConcurrentHashMap<>();
         final List<ClaimEvent> events = new ArrayList<>();
+        final Map<UUID, List<ClaimDocument>> documentsByClaim = new ConcurrentHashMap<>();
         final List<ClaimNotificationEvent> notifications = new ArrayList<>();
 
         void reset() {
             users.clear();
             claims.clear();
             events.clear();
+            documentsByClaim.clear();
             notifications.clear();
             users.put(ADMIN_ID, UserAccount.builder()
                     .id(ADMIN_ID)
@@ -462,6 +507,22 @@ class ClaimWorkflowControllerWebMvcTest {
                     .build();
             claims.put(claimId, claim);
             return claimId;
+        }
+
+        void seedDocument(UUID claimId, String fileName) {
+            Claim claim = claims.get(claimId);
+            ClaimDocument doc = ClaimDocument.builder()
+                    .id(UUID.randomUUID())
+                    .claim(claim)
+                    .fileName(fileName)
+                    .contentType("application/pdf")
+                    .sizeBytes(512L)
+                    .storageUri("gs://protectyou-claims-documents-test/claims/" + claimId + "/" + fileName)
+                    .consoleUrl("https://console.cloud.google.com/storage/browser/_details/protectyou-claims-documents-test")
+                    .uploadedByUser(claim.getOwnerUser())
+                    .uploadedAt(Instant.now())
+                    .build();
+            documentsByClaim.computeIfAbsent(claimId, ignored -> new ArrayList<>()).add(doc);
         }
     }
 }

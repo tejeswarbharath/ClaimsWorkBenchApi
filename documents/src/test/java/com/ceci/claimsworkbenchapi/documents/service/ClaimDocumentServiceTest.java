@@ -9,6 +9,7 @@ import com.ceci.claimsworkbenchapi.claims.entity.Claim;
 import com.ceci.claimsworkbenchapi.claims.entity.ClaimStatus;
 import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
+import com.ceci.claimsworkbenchapi.common.exception.ForbiddenOperationException;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
 import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
 import com.ceci.claimsworkbenchapi.common.exception.UnauthorizedException;
@@ -71,6 +72,8 @@ class ClaimDocumentServiceTest {
     Path tempDir;
 
     private Claim ownedClaim;
+    private Claim adminClaim;
+    private Map<UUID, Claim> claimStore;
     private Map<UUID, ClaimDocument> docStore;
     private ClaimDocumentService service;
 
@@ -83,11 +86,26 @@ class ClaimDocumentServiceTest {
                 .passwordHash("hash")
                 .role(UserRole.CONTRIBUTOR)
                 .build();
+        UserAccount adminUser = UserAccount.builder()
+                .id(OTHER_ID)
+                .name("Aarav Mehta")
+                .email("admin@protectyou.insure")
+                .passwordHash("hash")
+                .role(UserRole.ADMIN)
+                .build();
         ownedClaim = Claim.builder()
                 .id(UUID.randomUUID())
                 .ownerUser(owner)
                 .status(ClaimStatus.SUBMITTED)
                 .build();
+        adminClaim = Claim.builder()
+                .id(UUID.randomUUID())
+                .ownerUser(adminUser)
+                .status(ClaimStatus.SUBMITTED)
+                .build();
+        claimStore = new LinkedHashMap<>();
+        claimStore.put(ownedClaim.getId(), ownedClaim);
+        claimStore.put(adminClaim.getId(), adminClaim);
         docStore = new LinkedHashMap<>();
 
         DocumentStorageProperties props = DocumentStorageProperties.localDefaults(
@@ -96,9 +114,9 @@ class ClaimDocumentServiceTest {
         );
 
         service = new ClaimDocumentService(
-                stubClaimRepo(Map.of(ownedClaim.getId(), ownedClaim)),
+                stubClaimRepo(claimStore),
                 stubDocumentRepo(),
-                stubUserRepo(Map.of(OWNER_ID, owner)),
+                stubUserRepo(Map.of(OWNER_ID, owner, OTHER_ID, adminUser)),
                 new LocalDocumentStorageAdapter(props),
                 props,
                 new ClaimDocumentMapper(),
@@ -173,7 +191,7 @@ class ClaimDocumentServiceTest {
     }
 
     @Test
-    void shouldEnforceStrictOwnerScopingReturning404ForAnotherUser() {
+    void shouldAllowMutualReadAndAdminUploadsWhileRestrictingContributorUploadsOnAdminClaims() {
         MockMultipartFile file = new MockMultipartFile(
                 "file",
                 "estimate.pdf",
@@ -182,13 +200,23 @@ class ClaimDocumentServiceTest {
         );
         ClaimDocumentDto uploaded = service.uploadDocument(ownedClaim.getId(), file);
 
+        // Admin can list, download, and upload on Contributor claims
         authenticateAs(OTHER_ID, "Aarav Mehta", "admin@protectyou.insure", UserRole.ADMIN);
+        assertThat(service.listDocuments(ownedClaim.getId())).hasSize(1);
+        assertThat(service.downloadDocument(ownedClaim.getId(), uploaded.id()).content()).isNotEmpty();
 
-        assertThatThrownBy(() -> service.uploadDocument(ownedClaim.getId(), file))
-                .isInstanceOf(ResourceNotFoundException.class);
-        assertThatThrownBy(() -> service.listDocuments(ownedClaim.getId()))
-                .isInstanceOf(ResourceNotFoundException.class);
-        assertThatThrownBy(() -> service.downloadDocument(ownedClaim.getId(), uploaded.id()))
+        ClaimDocumentDto adminDocOnAdminClaim = service.uploadDocument(adminClaim.getId(), file);
+        ClaimDocumentDto adminDocOnContributorClaim = service.uploadDocument(ownedClaim.getId(), file);
+        assertThat(adminDocOnContributorClaim.uploadedByUserId()).isEqualTo(OTHER_ID);
+
+        // Contributor can view & download Admin claim documents, but gets 403 trying to upload on Admin claims
+        authenticateAs(OWNER_ID, "Maya Lin", "contributor@protectyou.insure", UserRole.CONTRIBUTOR);
+        assertThat(service.listDocuments(adminClaim.getId())).hasSize(1);
+        assertThat(service.downloadDocument(adminClaim.getId(), adminDocOnAdminClaim.id()).content()).isNotEmpty();
+        assertThatThrownBy(() -> service.uploadDocument(adminClaim.getId(), file))
+                .isInstanceOf(ForbiddenOperationException.class);
+
+        assertThatThrownBy(() -> service.listDocuments(UUID.randomUUID()))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
 
@@ -278,7 +306,7 @@ class ClaimDocumentServiceTest {
                         docStore.put(doc.getId(), doc);
                         yield doc;
                     }
-                    case "findByIdAndClaimIdAndClaimOwnerUserId" ->
+                    case "findByIdAndClaimId", "findByIdAndClaimIdAndClaimOwnerUserId" ->
                             Optional.ofNullable(docStore.get((UUID) args[0]));
                     default -> throw new UnsupportedOperationException("Unexpected method: " + method.getName());
                 }
@@ -543,6 +571,9 @@ class ClaimDocumentServiceTest {
                             default -> null;
                         };
                     }
+                    if ("findWithDetailsById".equals(method.getName())) {
+                        return Optional.ofNullable(claims.get((UUID) args[0]));
+                    }
                     if ("findByIdAndOwnerUserId".equals(method.getName())) {
                         UUID claimId = (UUID) args[0];
                         UUID ownerId = (UUID) args[1];
@@ -578,6 +609,19 @@ class ClaimDocumentServiceTest {
                             }
                             docStore.put(doc.getId(), doc);
                             yield doc;
+                        }
+                        case "findByClaimIdOrderByUploadedAtDesc" -> {
+                            UUID claimId = (UUID) args[0];
+                            yield docStore.values().stream()
+                                    .filter(d -> Objects.equals(d.getClaim().getId(), claimId))
+                                    .sorted(Comparator.comparing(ClaimDocument::getUploadedAt).reversed())
+                                    .toList();
+                        }
+                        case "findByIdAndClaimId" -> {
+                            UUID docId = (UUID) args[0];
+                            UUID claimId = (UUID) args[1];
+                            yield Optional.ofNullable(docStore.get(docId))
+                                    .filter(d -> Objects.equals(d.getClaim().getId(), claimId));
                         }
                         case "findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc" -> {
                             UUID claimId = (UUID) args[0];

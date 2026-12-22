@@ -19,6 +19,7 @@ import com.ceci.claimsworkbenchapi.claims.mapper.ClaimMapper;
 import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
 import com.ceci.claimsworkbenchapi.common.exception.ConflictException;
+import com.ceci.claimsworkbenchapi.common.exception.ForbiddenOperationException;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
 import com.ceci.claimsworkbenchapi.documents.entity.ClaimDocument;
 import com.ceci.claimsworkbenchapi.documents.repository.ClaimDocumentRepository;
@@ -217,18 +218,41 @@ class ClaimWorkflowServiceTest {
                 "\"abc\""
         )).isInstanceOf(BusinessValidationException.class);
 
-        // Cross-user isolation -> 404
+        // Contributor cannot submit to Director without at least one uploaded supporting document
+        UUID noDocClaimId = UUID.fromString("dddddddd-dddd-dddd-dddd-dddddddddddd");
+        harness.seedClaim(noDocClaimId, OWNER_ID, ClaimStatus.SUBMITTED, 0L);
+        assertThatThrownBy(() -> harness.service.executeAction(
+                noDocClaimId,
+                new ClaimWorkflowActionRequest(WorkflowActionType.SUBMIT_TO_DIRECTOR, null, null),
+                null
+        )).isInstanceOf(BusinessValidationException.class)
+                .hasMessageContaining("supporting document");
+
+        // Shared read visibility allows Contributor to view Admin claim timeline, but blocks workflow mutations -> 403
         UUID otherClaimId = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc");
         harness.seedClaim(otherClaimId, OTHER_USER_ID, ClaimStatus.SUBMITTED, 0L);
+        harness.seedDocument(otherClaimId, "admin-doc.pdf");
 
+        assertThat(harness.service.listClaimEvents(otherClaimId)).isEmpty();
         assertThatThrownBy(() -> harness.service.executeAction(
                 otherClaimId,
                 new ClaimWorkflowActionRequest(WorkflowActionType.SUBMIT_TO_DIRECTOR, null, null),
                 null
-        )).isInstanceOf(ResourceNotFoundException.class);
+        )).isInstanceOf(ForbiddenOperationException.class);
 
-        assertThatThrownBy(() -> harness.service.listClaimEvents(otherClaimId))
+        assertThatThrownBy(() -> harness.service.listClaimEvents(UUID.randomUUID()))
                 .isInstanceOf(ResourceNotFoundException.class);
+
+        // Admin CAN execute workflow actions on Contributor's claims
+        TestHarness adminHarness = new TestHarness(UserRole.ADMIN, OWNER_ID);
+        adminHarness.seedClaim(otherClaimId, OTHER_USER_ID, ClaimStatus.SUBMITTED, 0L);
+        adminHarness.seedDocument(otherClaimId, "contributor-doc.pdf");
+        ClaimWorkflowActionResponse adminTransition = adminHarness.service.executeAction(
+                otherClaimId,
+                new ClaimWorkflowActionRequest(WorkflowActionType.SUBMIT_TO_DIRECTOR, "Admin forwarding", null),
+                null
+        );
+        assertThat(adminTransition.claim().status()).isEqualTo(ClaimStatus.PENDING_DIRECTOR_APPROVAL);
     }
 
     @Test
@@ -236,6 +260,7 @@ class ClaimWorkflowServiceTest {
         TestHarness harness = new TestHarness(UserRole.ADMIN, OWNER_ID);
         harness.failOnPublish.set(true);
         harness.seedClaim(CLAIM_ID, OWNER_ID, ClaimStatus.SUBMITTED, 0L);
+        harness.seedDocument(CLAIM_ID, "evidence.pdf");
 
         ClaimWorkflowActionResponse response = harness.service.executeAction(
                 CLAIM_ID,
@@ -254,6 +279,7 @@ class ClaimWorkflowServiceTest {
 
         TestHarness harness = new TestHarness(UserRole.ADMIN, OWNER_ID);
         harness.seedClaim(CLAIM_ID, OWNER_ID, ClaimStatus.SUBMITTED, 0L);
+        harness.seedDocument(CLAIM_ID, "evidence.pdf");
 
         TransactionOperations txOps = new TransactionOperations() {
             @Override
@@ -369,6 +395,9 @@ class ClaimWorkflowServiceTest {
 
             ClaimRepository claimRepository = proxy(ClaimRepository.class, (method, args) -> {
                 switch (method.getName()) {
+                    case "findWithDetailsById" -> {
+                        return Optional.ofNullable(claims.get((UUID) args[0]));
+                    }
                     case "findWithDetailsByIdAndOwnerUserId" -> {
                         UUID claimId = (UUID) args[0];
                         UUID ownerId = (UUID) args[1];
@@ -412,6 +441,14 @@ class ClaimWorkflowServiceTest {
                 }
 
                 @Override
+                public List<ClaimEvent> findByClaimIdOrderByCreatedAtAsc(UUID claimId) {
+                    return storedEvents.stream()
+                            .filter(e -> e.getClaim().getId().equals(claimId))
+                            .sorted(Comparator.comparing(ClaimEvent::getCreatedAt))
+                            .toList();
+                }
+
+                @Override
                 public List<ClaimEvent> findByClaimIdAndClaimOwnerUserIdOrderByCreatedAtAsc(UUID claimId, UUID ownerUserId) {
                     return storedEvents.stream()
                             .filter(e -> e.getClaim().getId().equals(claimId)
@@ -422,7 +459,8 @@ class ClaimWorkflowServiceTest {
             };
 
             ClaimDocumentRepository claimDocumentRepository = proxy(ClaimDocumentRepository.class, (method, args) -> {
-                if ("findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc".equals(method.getName())) {
+                if ("findByClaimIdOrderByUploadedAtDesc".equals(method.getName())
+                        || "findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc".equals(method.getName())) {
                     UUID claimId = (UUID) args[0];
                     return documentsByClaim.getOrDefault(claimId, List.of());
                 }

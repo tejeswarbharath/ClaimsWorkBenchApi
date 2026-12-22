@@ -265,5 +265,28 @@ class ClaimMapperTest {
             assertThat(mapper.canEdit(claim, UserRole.CONTRIBUTOR))
                     .isEqualTo(status == ClaimStatus.SUBMITTED);
         }
+
+        UUID contributorOwnerId = UUID.randomUUID();
+        UUID otherContributorId = UUID.randomUUID();
+        UUID adminId = UUID.randomUUID();
+        UserAccount contributorOwner = UserAccount.builder().id(contributorOwnerId).role(UserRole.CONTRIBUTOR).build();
+        claim.setOwnerUser(contributorOwner);
+
+        AuthenticatedUser ownerPrincipal = new AuthenticatedUser(
+                contributorOwnerId, "Maya", "maya@protectyou.insure", UserRole.CONTRIBUTOR, null
+        );
+        AuthenticatedUser otherContributor = new AuthenticatedUser(
+                otherContributorId, "Peer", "peer@protectyou.insure", UserRole.CONTRIBUTOR, null
+        );
+        AuthenticatedUser adminPrincipal = new AuthenticatedUser(
+                adminId, "Aarav", "admin@protectyou.insure", UserRole.ADMIN, null
+        );
+
+        for (ClaimStatus status : ClaimStatus.values()) {
+            claim.setStatus(status);
+            assertThat(mapper.canEdit(claim, adminPrincipal)).isTrue();
+            assertThat(mapper.canEdit(claim, ownerPrincipal)).isEqualTo(status == ClaimStatus.SUBMITTED);
+            assertThat(mapper.canEdit(claim, otherContributor)).isFalse();
+        }
     }
 }

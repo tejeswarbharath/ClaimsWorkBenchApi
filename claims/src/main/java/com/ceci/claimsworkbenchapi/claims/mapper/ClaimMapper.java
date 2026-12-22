@@ -14,6 +14,9 @@ import com.ceci.claimsworkbenchapi.common.dto.PagedResponse;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
 
+import java.util.Objects;
+import java.util.UUID;
+
 @Component
 public class ClaimMapper {
 
@@ -115,7 +118,7 @@ public class ClaimMapper {
                 claim.getStatus().getDisplayName(),
                 claim.getDenialReason(),
                 claim.getRejectionComment(),
-                canEdit(claim, currentUser.role()),
+                canEdit(claim, currentUser),
                 claim.getVersion(),
                 claim.getCreatedAt(),
                 claim.getUpdatedAt()
@@ -157,6 +160,17 @@ public class ClaimMapper {
                 page.isFirst(),
                 page.isLast()
         );
+    }
+
+    public boolean canEdit(Claim claim, AuthenticatedUser currentUser) {
+        if (currentUser == null) {
+            return false;
+        }
+        if (currentUser.role() == UserRole.ADMIN) {
+            return true;
+        }
+        UUID ownerId = claim.getOwnerUser() != null ? claim.getOwnerUser().getId() : null;
+        return Objects.equals(ownerId, currentUser.id()) && claim.getStatus() == ClaimStatus.SUBMITTED;
     }
 
     public boolean canEdit(Claim claim, UserRole role) {

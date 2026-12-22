@@ -1,5 +1,8 @@
 package com.ceci.claimsworkbenchapi.notifications.service;
 
+import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
+import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
+import com.ceci.claimsworkbenchapi.common.storage.ClaimAttachmentLoader;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent.DocumentReference;
@@ -12,14 +15,22 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.mail.MessagingException;
+import jakarta.mail.internet.MimeMessage;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.mail.MailPreparationException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -29,12 +40,15 @@ import java.util.function.Supplier;
 public class EmailDispatchService {
 
     public static final String RESILIENCE_INSTANCE = "emailDispatch";
+    private static final String LOCAL_DEFAULT_FROM = "noreply@protectyou-insurance.local";
 
     private final NotificationProperties properties;
     private final JavaMailSender mailSender;
     private final CircuitBreaker emailCircuitBreaker;
     private final Bulkhead emailBulkhead;
     private final Counter fallbackCounter;
+    private final ClaimAttachmentLoader attachmentLoader;
+    private final String smtpUsername;
 
     @Autowired
     public EmailDispatchService(
@@ -42,14 +56,18 @@ public class EmailDispatchService {
             ObjectProvider<JavaMailSender> mailSenderProvider,
             ObjectProvider<CircuitBreakerRegistry> circuitBreakerRegistryProvider,
             ObjectProvider<BulkheadRegistry> bulkheadRegistryProvider,
-            ObjectProvider<MeterRegistry> meterRegistryProvider
+            ObjectProvider<MeterRegistry> meterRegistryProvider,
+            ObjectProvider<ClaimAttachmentLoader> attachmentLoaderProvider,
+            @Value("${spring.mail.username:}") String smtpUsername
     ) {
         this(
                 properties,
                 mailSenderProvider.getIfAvailable(),
                 circuitBreakerRegistryProvider.getIfAvailable(CircuitBreakerRegistry::ofDefaults),
                 bulkheadRegistryProvider.getIfAvailable(BulkheadRegistry::ofDefaults),
-                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new)
+                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new),
+                attachmentLoaderProvider.getIfAvailable(),
+                smtpUsername
         );
     }
 
@@ -59,7 +77,9 @@ public class EmailDispatchService {
                 mailSender,
                 CircuitBreakerRegistry.ofDefaults(),
                 BulkheadRegistry.ofDefaults(),
-                new SimpleMeterRegistry()
+                new SimpleMeterRegistry(),
+                null,
+                ""
         );
     }
 
@@ -69,6 +89,26 @@ public class EmailDispatchService {
             CircuitBreakerRegistry circuitBreakerRegistry,
             BulkheadRegistry bulkheadRegistry,
             MeterRegistry meterRegistry
+    ) {
+        this(
+                properties,
+                mailSender,
+                circuitBreakerRegistry,
+                bulkheadRegistry,
+                meterRegistry,
+                null,
+                ""
+        );
+    }
+
+    public EmailDispatchService(
+            NotificationProperties properties,
+            JavaMailSender mailSender,
+            CircuitBreakerRegistry circuitBreakerRegistry,
+            BulkheadRegistry bulkheadRegistry,
+            MeterRegistry meterRegistry,
+            ClaimAttachmentLoader attachmentLoader,
+            String smtpUsername
     ) {
         this.properties = Objects.requireNonNull(properties, "NotificationProperties must not be null");
         this.mailSender = mailSender;
@@ -87,6 +127,8 @@ public class EmailDispatchService {
         this.fallbackCounter = Counter.builder("claims.notifications.email.fallback")
                 .description("Number of email dispatch fallback or transient failure activations")
                 .register(registry);
+        this.attachmentLoader = attachmentLoader;
+        this.smtpUsername = trimToEmpty(smtpUsername);
     }
 
     public ComposedEmail dispatch(ClaimNotificationEvent event) {
@@ -96,17 +138,36 @@ public class EmailDispatchService {
                     + " on claim " + event.claimId());
         }
 
+        List<String> expectedAttachmentNames = event.documents().stream()
+                .map(DocumentReference::fileName)
+                .filter(EmailDispatchService::hasText)
+                .toList();
+        composed = composed.withAttachedFileNames(expectedAttachmentNames);
+
         if (properties.mail().enabled()) {
             if (mailSender == null) {
                 throw new IllegalStateException("Mail dispatch is enabled, but no JavaMailSender bean is configured");
             }
-            SimpleMailMessage message = toSimpleMailMessage(composed);
-            sendWithResilience(event, composed, message);
-            log.info("Dispatched {} email for claim {} to={} cc={}",
-                    composed.type(), event.claimId(), composed.to(), composed.cc());
+            String fromAddress = resolveFromAddress();
+            List<LoadedAttachment> attachments = loadAttachments(event);
+            if (!attachments.isEmpty()) {
+                MimeMessage mimeMessage = toMimeMailMessage(composed, fromAddress, attachments);
+                ComposedEmail finalComposed = composed;
+                sendWithResilience(event, finalComposed, () -> mailSender.send(mimeMessage));
+                composed = finalComposed.withAttachedFileNames(
+                        attachments.stream().map(LoadedAttachment::fileName).toList()
+                );
+            } else {
+                SimpleMailMessage message = toSimpleMailMessage(composed, fromAddress);
+                ComposedEmail finalComposed = composed;
+                sendWithResilience(event, finalComposed, () -> mailSender.send(message));
+            }
+            log.info("Dispatched {} email for claim {} to={} cc={} attachments={}",
+                    composed.type(), event.claimId(), composed.to(), composed.cc(), composed.attachedFileNames().size());
         } else {
-            log.info("[Mail Dry-Run] type={} claimId={} to={} cc={} subject=\"{}\"",
-                    composed.type(), event.claimId(), composed.to(), composed.cc(), composed.subject());
+            log.info("[Mail Dry-Run] type={} claimId={} to={} cc={} attachments={} subject=\"{}\"",
+                    composed.type(), event.claimId(), composed.to(), composed.cc(),
+                    composed.attachedFileNames().size(), composed.subject());
         }
 
         return composed;
@@ -115,12 +176,12 @@ public class EmailDispatchService {
     private void sendWithResilience(
             ClaimNotificationEvent event,
             ComposedEmail composed,
-            SimpleMailMessage message
+            Runnable sendAction
     ) {
         Supplier<Void> protectedCall = Bulkhead.decorateSupplier(
                 emailBulkhead,
                 CircuitBreaker.decorateSupplier(emailCircuitBreaker, () -> {
-                    mailSender.send(message);
+                    sendAction.run();
                     return null;
                 })
         );
@@ -360,9 +421,9 @@ public class EmailDispatchService {
         return new ComposedEmail(event.type(), trimToEmpty(event.claimantEmail()), List.of(), subject, body);
     }
 
-    private SimpleMailMessage toSimpleMailMessage(ComposedEmail composed) {
+    private SimpleMailMessage toSimpleMailMessage(ComposedEmail composed, String fromAddress) {
         SimpleMailMessage message = new SimpleMailMessage();
-        message.setFrom(properties.mail().from());
+        message.setFrom(fromAddress);
         if (hasText(properties.mail().replyTo())) {
             message.setReplyTo(properties.mail().replyTo());
         }
@@ -373,6 +434,86 @@ public class EmailDispatchService {
         message.setSubject(composed.subject());
         message.setText(composed.body());
         return message;
+    }
+
+    private MimeMessage toMimeMailMessage(
+            ComposedEmail composed,
+            String fromAddress,
+            List<LoadedAttachment> attachments
+    ) {
+        MimeMessage mimeMessage = mailSender.createMimeMessage();
+        try {
+            MimeMessageHelper helper = new MimeMessageHelper(
+                    mimeMessage,
+                    true,
+                    StandardCharsets.UTF_8.name()
+            );
+            helper.setFrom(fromAddress);
+            if (hasText(properties.mail().replyTo())) {
+                helper.setReplyTo(properties.mail().replyTo());
+            }
+            helper.setTo(composed.to());
+            if (!composed.cc().isEmpty()) {
+                helper.setCc(composed.cc().toArray(String[]::new));
+            }
+            helper.setSubject(composed.subject());
+            helper.setText(composed.body(), false);
+
+            for (LoadedAttachment attachment : attachments) {
+                helper.addAttachment(
+                        attachment.fileName(),
+                        new ByteArrayResource(attachment.bytes()),
+                        attachment.contentType()
+                );
+            }
+            return mimeMessage;
+        } catch (MessagingException ex) {
+            throw new MailPreparationException("Failed to compose MIME email with attachments", ex);
+        }
+    }
+
+    private List<LoadedAttachment> loadAttachments(ClaimNotificationEvent event) {
+        if (attachmentLoader == null || event.documents() == null || event.documents().isEmpty()) {
+            return List.of();
+        }
+        List<LoadedAttachment> loaded = new ArrayList<>();
+        for (DocumentReference doc : event.documents()) {
+            if (!hasText(doc.storageUri())) {
+                continue;
+            }
+            String fileName = fallback(doc.fileName(), "claim-document.bin");
+            String contentType = fallback(doc.contentType(), "application/octet-stream");
+            try {
+                byte[] bytes = attachmentLoader.loadBytes(doc.storageUri());
+                if (bytes != null && bytes.length > 0) {
+                    loaded.add(new LoadedAttachment(fileName, contentType, bytes));
+                }
+            } catch (ResourceNotFoundException missingEx) {
+                log.warn("Document storage object not found while attaching {} ({}) for claim {}",
+                        fileName, doc.storageUri(), event.claimId());
+            } catch (ServiceUnavailableException transientEx) {
+                throw new EmailDispatchTransientException(
+                        event.claimId(),
+                        event.type(),
+                        EmailDispatchTransientException.FailureReason.ATTACHMENT_STORAGE_UNAVAILABLE,
+                        "Supporting document storage temporarily unavailable for email attachment " + fileName,
+                        transientEx
+                );
+            }
+        }
+        return loaded;
+    }
+
+    private String resolveFromAddress() {
+        String configuredFrom = trimToEmpty(properties.mail().from());
+        if ((configuredFrom.isEmpty() || LOCAL_DEFAULT_FROM.equalsIgnoreCase(configuredFrom))
+                && smtpUsername.contains("@")) {
+            return smtpUsername;
+        }
+        return configuredFrom.isEmpty() ? LOCAL_DEFAULT_FROM : configuredFrom;
+    }
+
+    private record LoadedAttachment(String fileName, String contentType, byte[] bytes) {
     }
 
     private String buildClaimSummaryBlock(ClaimNotificationEvent event) {

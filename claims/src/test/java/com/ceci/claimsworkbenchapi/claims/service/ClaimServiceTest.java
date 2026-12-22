@@ -67,7 +67,7 @@ class ClaimServiceTest {
     private List<ClaimAggregateProjection> aggregateRows;
     private List<Object> publishedEvents;
     private Pageable lastCapturedPageable;
-    private UUID lastSummaryOwnerId;
+    private boolean aggregatedAllCalled;
     private boolean simulateOptimisticLockConflictOnUpdate;
     private ClaimService claimService;
 
@@ -170,13 +170,37 @@ class ClaimServiceTest {
     }
 
     @Test
-    void shouldEnforceStrictOwnershipOnReadAndUpdateReturning404ForOtherUser() {
-        ClaimDetailResponse created = claimService.createClaim(sampleRequest(Market.US, "usd", null));
+    void shouldAllowMutualReadBetweenAdminAndContributorAndRestrictContributorFromEditingAdminClaims() {
+        ClaimDetailResponse contributorClaim = claimService.createClaim(sampleRequest(Market.US, "usd", null));
 
         authenticateAs(admin);
-        assertThatThrownBy(() -> claimService.getClaim(created.id()))
-                .isInstanceOf(ResourceNotFoundException.class);
-        assertThatThrownBy(() -> claimService.updateClaim(created.id(), sampleRequest(Market.US, "USD", 0L), "\"0\""))
+        ClaimDetailResponse adminView = claimService.getClaim(contributorClaim.id());
+        assertThat(adminView.id()).isEqualTo(contributorClaim.id());
+        assertThat(adminView.editableByCurrentUser()).isTrue();
+
+        ClaimDetailResponse adminEdited = claimService.updateClaim(
+                contributorClaim.id(),
+                sampleRequest(Market.UK, "GBP", 0L),
+                "\"0\""
+        );
+        assertThat(adminEdited.market()).isEqualTo(Market.UK);
+        assertThat(adminEdited.version()).isEqualTo(1L);
+
+        Claim adminOwnClaim = persistExistingClaim(admin, ClaimStatus.SUBMITTED, 0L);
+
+        authenticateAs(contributor);
+        ClaimDetailResponse contributorViewingAdmin = claimService.getClaim(adminOwnClaim.getId());
+        assertThat(contributorViewingAdmin.ownerUserId()).isEqualTo(ADMIN_ID);
+        assertThat(contributorViewingAdmin.editableByCurrentUser()).isFalse();
+
+        assertThatThrownBy(() -> claimService.updateClaim(
+                adminOwnClaim.getId(),
+                sampleRequest(Market.US, "USD", 0L),
+                "\"0\""
+        ))
+                .isInstanceOf(ForbiddenOperationException.class);
+
+        assertThatThrownBy(() -> claimService.getClaim(UUID.randomUUID()))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
 
@@ -307,7 +331,7 @@ class ClaimServiceTest {
                 PageRequest.of(0, 10, Sort.by(Sort.Order.asc("market"), Sort.Order.desc("claimantName")))
         );
 
-        assertThat(page.content()).hasSize(1);
+        assertThat(page.content()).hasSize(2);
         assertThat(page.content().getFirst().claimantName()).isEqualTo("Alice Carter");
         assertThat(lastCapturedPageable.getSort().getOrderFor("policy.market")).isNotNull();
         assertThat(lastCapturedPageable.getSort().getOrderFor("claimant.name")).isNotNull();
@@ -325,7 +349,7 @@ class ClaimServiceTest {
 
         DashboardSummaryResponse summary = claimService.getDashboardSummary();
 
-        assertThat(lastSummaryOwnerId).isEqualTo(CONTRIBUTOR_ID);
+        assertThat(aggregatedAllCalled).isTrue();
         assertThat(summary.totalClaims()).isEqualTo(9L);
         assertThat(summary.openClaimsCount()).isEqualTo(4L);
         assertThat(summary.deniedClaimsCount()).isEqualTo(3L);
@@ -340,9 +364,10 @@ class ClaimServiceTest {
         assertThat(summary.marketExposures().get(1).openClaimCount()).isEqualTo(1L);
 
         aggregateRows.clear();
+        aggregatedAllCalled = false;
         authenticateAs(admin);
         DashboardSummaryResponse emptySummary = claimService.getDashboardSummary();
-        assertThat(lastSummaryOwnerId).isEqualTo(ADMIN_ID);
+        assertThat(aggregatedAllCalled).isTrue();
         assertThat(emptySummary.totalClaims()).isZero();
         assertThat(emptySummary.openClaimsCount()).isZero();
         assertThat(emptySummary.openEstimatedRepairCosts()).isEqualByComparingTo("0");
@@ -521,6 +546,7 @@ class ClaimServiceTest {
                             store.put(claim.getId(), claim);
                             yield claim;
                         }
+                        case "findWithDetailsById" -> Optional.ofNullable(store.get((UUID) args[0]));
                         case "findWithDetailsByIdAndOwnerUserId" -> {
                             UUID claimId = (UUID) args[0];
                             UUID ownerId = (UUID) args[1];
@@ -530,16 +556,17 @@ class ClaimServiceTest {
                         case "findAll" -> {
                             if (args.length == 2 && args[0] instanceof Specification<?> && args[1] instanceof Pageable pageable) {
                                 lastCapturedPageable = pageable;
-                                UUID currentOwnerId = new CurrentUserProvider().getCurrentUser().id();
-                                List<Claim> owned = store.values().stream()
-                                        .filter(c -> Objects.equals(c.getOwnerUser().getId(), currentOwnerId))
-                                        .toList();
-                                yield new PageImpl<>(owned, pageable, owned.size());
+                                List<Claim> all = new ArrayList<>(store.values());
+                                yield new PageImpl<>(all, pageable, all.size());
                             }
                             throw new UnsupportedOperationException("Unexpected findAll signature");
                         }
+                        case "aggregateSummaryAll" -> {
+                            aggregatedAllCalled = true;
+                            yield aggregateRows;
+                        }
                         case "aggregateSummaryByOwnerUserId" -> {
-                            lastSummaryOwnerId = (UUID) args[0];
+                            aggregatedAllCalled = true;
                             yield aggregateRows;
                         }
                         default -> throw new UnsupportedOperationException(

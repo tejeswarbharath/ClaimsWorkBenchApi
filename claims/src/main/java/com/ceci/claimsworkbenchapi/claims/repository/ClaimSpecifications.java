@@ -31,7 +31,9 @@ public final class ClaimSpecifications {
     ) {
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
-            predicates.add(cb.equal(root.get("ownerUser").get("id"), ownerUserId));
+            if (ownerUserId != null) {
+                predicates.add(cb.equal(root.get("ownerUser").get("id"), ownerUserId));
+            }
 
             Join<Object, Object> claimantJoin = root.join("claimant", JoinType.INNER);
             Join<Object, Object> policyJoin = root.join("policy", JoinType.INNER);

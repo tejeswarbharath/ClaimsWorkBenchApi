@@ -15,7 +15,8 @@ public class EmailDispatchTransientException extends RuntimeException {
 
     public enum FailureReason {
         CIRCUIT_OPEN,
-        BULKHEAD_FULL
+        BULKHEAD_FULL,
+        ATTACHMENT_STORAGE_UNAVAILABLE
     }
 
     private final UUID claimId;

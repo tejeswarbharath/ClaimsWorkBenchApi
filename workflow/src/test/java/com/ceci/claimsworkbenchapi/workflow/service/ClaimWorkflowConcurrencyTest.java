@@ -19,6 +19,7 @@ import com.ceci.claimsworkbenchapi.claims.mapper.ClaimMapper;
 import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
 import com.ceci.claimsworkbenchapi.common.exception.ConflictException;
+import com.ceci.claimsworkbenchapi.documents.entity.ClaimDocument;
 import com.ceci.claimsworkbenchapi.documents.repository.ClaimDocumentRepository;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationType;
@@ -76,6 +77,12 @@ class ClaimWorkflowConcurrencyTest {
                 ClaimRepository.class.getClassLoader(),
                 new Class<?>[]{ClaimRepository.class},
                 (proxy, method, args) -> switch (method.getName()) {
+                    case "findWithDetailsById" -> {
+                        synchronized (lock) {
+                            Claim found = store.get((UUID) args[0]);
+                            yield found != null ? Optional.of(copyClaim(found)) : Optional.empty();
+                        }
+                    }
                     case "findWithDetailsByIdAndOwnerUserId" -> {
                         synchronized (lock) {
                             Claim found = store.get((UUID) args[0]);
@@ -126,6 +133,14 @@ class ClaimWorkflowConcurrencyTest {
             }
 
             @Override
+            public List<ClaimEvent> findByClaimIdOrderByCreatedAtAsc(UUID cid) {
+                return events.stream()
+                        .filter(e -> e.getClaim().getId().equals(cid))
+                        .sorted(Comparator.comparing(ClaimEvent::getCreatedAt))
+                        .toList();
+            }
+
+            @Override
             public List<ClaimEvent> findByClaimIdAndClaimOwnerUserIdOrderByCreatedAtAsc(UUID cid, UUID oid) {
                 return events.stream()
                         .filter(e -> e.getClaim().getId().equals(cid))
@@ -134,10 +149,21 @@ class ClaimWorkflowConcurrencyTest {
             }
         };
 
+        ClaimDocument seedDoc = ClaimDocument.builder()
+                .id(UUID.randomUUID())
+                .claim(store.get(claimId))
+                .fileName("evidence.pdf")
+                .contentType("application/pdf")
+                .sizeBytes(256L)
+                .storageUri("gs://protectyou-claims-documents/claims/" + claimId + "/evidence.pdf")
+                .consoleUrl("https://console.cloud.google.com/storage/browser/_details/protectyou-claims-documents")
+                .uploadedByUser(owner)
+                .uploadedAt(Instant.now())
+                .build();
         ClaimDocumentRepository docRepo = (ClaimDocumentRepository) Proxy.newProxyInstance(
                 ClaimDocumentRepository.class.getClassLoader(),
                 new Class<?>[]{ClaimDocumentRepository.class},
-                (proxy, method, args) -> List.of()
+                (proxy, method, args) -> List.of(seedDoc)
         );
 
         UserAccountRepository userRepo = (UserAccountRepository) Proxy.newProxyInstance(

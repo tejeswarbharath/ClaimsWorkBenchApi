@@ -30,13 +30,10 @@ public class WorkflowReadCacheService {
     )
     @Transactional(readOnly = true)
     public List<ClaimEventResponse> listClaimEvents(AuthenticatedUser currentUser, UUID claimId) {
-        claimRepository.findWithDetailsByIdAndOwnerUserId(claimId, currentUser.id())
+        claimRepository.findWithDetailsById(claimId)
                 .orElseThrow(() -> new ResourceNotFoundException("Claim not found: " + claimId));
 
-        List<ClaimEvent> events = claimEventRepository.findByClaimIdAndClaimOwnerUserIdOrderByCreatedAtAsc(
-                claimId,
-                currentUser.id()
-        );
+        List<ClaimEvent> events = claimEventRepository.findByClaimIdOrderByCreatedAtAsc(claimId);
         return List.copyOf(claimWorkflowMapper.toEventList(events));
     }
 }

@@ -45,18 +45,18 @@ public class ClaimReadCacheService {
     )
     @Transactional(readOnly = true)
     public ClaimDetailResponse getClaimDetail(AuthenticatedUser currentUser, UUID claimId) {
-        Claim claim = claimRepository.findWithDetailsByIdAndOwnerUserId(claimId, currentUser.id())
+        Claim claim = claimRepository.findWithDetailsById(claimId)
                 .orElseThrow(() -> new ResourceNotFoundException("Claim not found: " + claimId));
         return claimMapper.toDetailResponse(claim, currentUser);
     }
 
     @Cacheable(
             cacheNames = CacheNames.CLAIMS_SUMMARY,
-            key = "new com.ceci.claimsworkbenchapi.common.cache.OwnerSummaryCacheKey(#currentUser.id())"
+            key = "new com.ceci.claimsworkbenchapi.common.cache.OwnerSummaryCacheKey(T(com.ceci.claimsworkbenchapi.common.cache.OwnerScopedCacheKey).SHARED_WORKBENCH_ID)"
     )
     @Transactional(readOnly = true)
     public DashboardSummaryResponse getDashboardSummary(AuthenticatedUser currentUser) {
-        List<ClaimAggregateProjection> rows = claimRepository.aggregateSummaryByOwnerUserId(currentUser.id());
+        List<ClaimAggregateProjection> rows = claimRepository.aggregateSummaryAll();
 
         long totalClaims = 0L;
         long openClaimsCount = 0L;
@@ -120,7 +120,7 @@ public class ClaimReadCacheService {
             Pageable sanitizedPageable
     ) {
         Specification<Claim> specification = ClaimSpecifications.withFilters(
-                cacheKey.ownerUserId(),
+                null,
                 search,
                 status,
                 market,

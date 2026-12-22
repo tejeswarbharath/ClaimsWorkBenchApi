@@ -2,12 +2,14 @@ package com.ceci.claimsworkbenchapi.documents.service;
 
 import com.ceci.claimsworkbenchapi.auth.dto.AuthenticatedUser;
 import com.ceci.claimsworkbenchapi.auth.entity.UserAccount;
+import com.ceci.claimsworkbenchapi.auth.entity.UserRole;
 import com.ceci.claimsworkbenchapi.auth.repository.UserAccountRepository;
 import com.ceci.claimsworkbenchapi.auth.service.CurrentUserProvider;
 import com.ceci.claimsworkbenchapi.claims.entity.Claim;
 import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
 import com.ceci.claimsworkbenchapi.common.cache.OwnerScopedCacheEvictor;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
+import com.ceci.claimsworkbenchapi.common.exception.ForbiddenOperationException;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
 import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
 import com.ceci.claimsworkbenchapi.common.exception.UnauthorizedException;
@@ -270,9 +272,9 @@ public class ClaimDocumentService {
         String resolvedContentType = resolveAllowedContentType(file.getContentType(), safeFileName);
         byte[] content = readBytes(file);
 
-        // Short read-only transaction verifies ownership before external storage upload
+        // Short read-only transaction verifies claim existence and upload permission before external storage I/O
         readTransactionOperations.executeWithoutResult(status -> {
-            requireOwnedClaim(claimId, currentUser.id());
+            Claim claim = requireUploadPermittedClaim(claimId, currentUser);
             requireUploader(currentUser.id());
         });
 
@@ -291,11 +293,11 @@ public class ClaimDocumentService {
         ClaimDocumentDto result;
         try {
             result = Objects.requireNonNull(writeTransactionOperations.execute(status -> {
-                Claim ownedClaim = requireOwnedClaim(claimId, currentUser.id());
+                Claim claim = requireUploadPermittedClaim(claimId, currentUser);
                 UserAccount uploader = requireUploader(currentUser.id());
 
                 ClaimDocument entity = ClaimDocument.builder()
-                        .claim(ownedClaim)
+                        .claim(claim)
                         .fileName(safeFileName)
                         .contentType(resolvedContentType)
                         .sizeBytes((long) content.length)
@@ -311,7 +313,7 @@ public class ClaimDocumentService {
             deleteQuietly(stored.storageUri());
             throw ex;
         }
-        cacheEvictor.evictOnDocumentMutation(currentUser.id(), claimId);
+        cacheEvictor.evictOnWorkbenchDocumentMutation(claimId);
         return result;
     }
 
@@ -322,17 +324,24 @@ public class ClaimDocumentService {
     }
 
     public ClaimDocumentDownload downloadDocument(UUID claimId, UUID documentId) {
-        AuthenticatedUser currentUser = currentUserProvider.getCurrentUser();
+        currentUserProvider.getCurrentUser();
         ClaimDocumentDto metadata = Objects.requireNonNull(readTransactionOperations.execute(status -> {
             ClaimDocument document = claimDocumentRepository
-                    .findByIdAndClaimIdAndClaimOwnerUserId(documentId, claimId, currentUser.id())
+                    .findByIdAndClaimId(documentId, claimId)
                     .orElseThrow(() -> new ResourceNotFoundException("Claim document not found: " + documentId));
             return claimDocumentMapper.toDto(document);
         }));
 
         // External storage download runs outside DB transactions inside Bulkhead + CircuitBreaker
-        byte[] content = executeStorageCall("download", () -> documentStoragePort.load(metadata.storageUri()));
+        byte[] content = loadProtectedBytes(metadata.storageUri());
         return new ClaimDocumentDownload(metadata, content);
+    }
+
+    /**
+     * Loads stored document bytes inside the Resilience4j documentStorage Bulkhead + CircuitBreaker.
+     */
+    public byte[] loadProtectedBytes(String storageUri) {
+        return executeStorageCall("download", () -> documentStoragePort.load(storageUri));
     }
 
     private <T> T executeStorageCall(String operation, Supplier<T> action) {
@@ -381,9 +390,18 @@ public class ClaimDocumentService {
         return CircuitBreakerRegistry.of(config);
     }
 
-    private Claim requireOwnedClaim(UUID claimId, UUID ownerUserId) {
-        return claimRepository.findByIdAndOwnerUserId(claimId, ownerUserId)
+    private Claim requireUploadPermittedClaim(UUID claimId, AuthenticatedUser currentUser) {
+        Claim claim = claimRepository.findWithDetailsById(claimId)
                 .orElseThrow(() -> new ResourceNotFoundException("Claim not found: " + claimId));
+        if (currentUser.role() != UserRole.ADMIN) {
+            UUID ownerId = claim.getOwnerUser() != null ? claim.getOwnerUser().getId() : null;
+            if (!Objects.equals(ownerId, currentUser.id())) {
+                throw new ForbiddenOperationException(
+                        "Contributors can only upload supporting documents to their own claims"
+                );
+            }
+        }
+        return claim;
     }
 
     private UserAccount requireUploader(UUID userId) {

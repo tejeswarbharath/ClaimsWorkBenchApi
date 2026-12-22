@@ -191,16 +191,20 @@ class ClaimConcurrencyTest {
                                 ClaimDetailResponse detail = claimService.getClaim(ownClaimId);
                                 assertThat(detail.ownerUserId()).isEqualTo(actor.getId());
                                 assertThat(detail.currency()).isEqualTo(expectedCurrency);
+                                assertThat(detail.editableByCurrentUser()).isTrue();
+
+                                UUID otherClaimId = isUserA ? claimB.getId() : claimA.getId();
+                                ClaimDetailResponse otherDetail = claimService.getClaim(otherClaimId);
+                                assertThat(otherDetail.editableByCurrentUser()).isEqualTo(!isUserA);
 
                                 PagedResponse<ClaimSummaryItemDto> list = claimService.listClaims(
                                         null, null, null, null, null, PageRequest.of(0, 20)
                                 );
-                                assertThat(list.content())
-                                        .allSatisfy(item -> assertThat(item.currency()).isEqualTo(expectedCurrency));
+                                assertThat(list.content()).hasSize(2);
 
                                 DashboardSummaryResponse summary = claimService.getDashboardSummary();
-                                assertThat(summary.marketExposures())
-                                        .allSatisfy(exp -> assertThat(exp.currency()).isEqualTo(expectedCurrency));
+                                assertThat(summary.totalClaims()).isEqualTo(2L);
+                                assertThat(summary.marketExposures()).hasSize(2);
                             }
                         } catch (Throwable ex) {
                             synchronized (errors) {
@@ -426,11 +430,55 @@ class ClaimConcurrencyTest {
                     .toList();
         }
 
+        private synchronized Optional<Claim> findSnapshotById(UUID claimId) {
+            return Optional.ofNullable(persisted.get(claimId)).map(ConcurrentClaimStore::copyClaim);
+        }
+
+        private synchronized List<Claim> findAllSnapshots() {
+            return persisted.values().stream()
+                    .map(ConcurrentClaimStore::copyClaim)
+                    .toList();
+        }
+
         ClaimRepository claimRepository() {
             return proxy(ClaimRepository.class, (proxy, method, args) -> switch (method.getName()) {
+                case "findWithDetailsById" -> findSnapshotById((UUID) args[0]);
                 case "findWithDetailsByIdAndOwnerUserId" ->
                         findOwnedSnapshot((UUID) args[0], (UUID) args[1]);
                 case "saveAndFlush" -> saveAtomic((Claim) args[0]);
+                case "aggregateSummaryAll" -> findAllSnapshots().stream()
+                        .map(c -> (ClaimAggregateProjection) new ClaimAggregateProjection() {
+                            @Override
+                            public ClaimStatus getStatus() {
+                                return c.getStatus();
+                            }
+
+                            @Override
+                            public Market getMarket() {
+                                return c.getPolicy().getMarket();
+                            }
+
+                            @Override
+                            public String getCurrency() {
+                                return c.getPolicy().getCurrency();
+                            }
+
+                            @Override
+                            public long getClaimCount() {
+                                return 1L;
+                            }
+
+                            @Override
+                            public BigDecimal getRepairSum() {
+                                return c.getEstimatedTotalRepairCosts();
+                            }
+
+                            @Override
+                            public BigDecimal getInsuredSum() {
+                                return c.getTotalInsuredSum();
+                            }
+                        })
+                        .toList();
                 case "aggregateSummaryByOwnerUserId" -> findOwnedListSnapshots((UUID) args[0]).stream()
                         .map(c -> (ClaimAggregateProjection) new ClaimAggregateProjection() {
                             @Override
@@ -466,9 +514,8 @@ class ClaimConcurrencyTest {
                         .toList();
                 case "findAll" -> {
                     Pageable pageable = (Pageable) args[1];
-                    UUID ownerId = new CurrentUserProvider().getCurrentUser().id();
-                    List<Claim> owned = findOwnedListSnapshots(ownerId);
-                    yield new PageImpl<>(owned, pageable, owned.size());
+                    List<Claim> all = findAllSnapshots();
+                    yield new PageImpl<>(all, pageable, all.size());
                 }
                 default -> throw new UnsupportedOperationException("Unexpected call: " + method.getName());
             });

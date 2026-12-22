@@ -209,6 +209,7 @@ class ClaimControllerTest {
                             store.put(claim.getId(), claim);
                             yield claim;
                         }
+                        case "findWithDetailsById" -> Optional.ofNullable(store.get((UUID) args[0]));
                         case "findWithDetailsByIdAndOwnerUserId" -> Optional.ofNullable(store.get((UUID) args[0]))
                                 .filter(c -> Objects.equals(c.getOwnerUser().getId(), args[1]));
                         case "findAll" -> {
@@ -218,7 +219,7 @@ class ClaimControllerTest {
                             }
                             throw new UnsupportedOperationException("Unexpected findAll");
                         }
-                        case "aggregateSummaryByOwnerUserId" -> store.values().stream()
+                        case "aggregateSummaryAll", "aggregateSummaryByOwnerUserId" -> store.values().stream()
                                 .map(claim -> new ClaimAggregateProjection() {
                                     @Override
                                     public ClaimStatus getStatus() {

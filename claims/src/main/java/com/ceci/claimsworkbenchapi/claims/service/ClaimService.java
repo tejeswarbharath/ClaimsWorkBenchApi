@@ -21,6 +21,7 @@ import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
 import com.ceci.claimsworkbenchapi.claims.repository.MarketReferenceRepository;
 import com.ceci.claimsworkbenchapi.common.cache.OwnerClaimListCacheKey;
 import com.ceci.claimsworkbenchapi.common.cache.OwnerScopedCacheEvictor;
+import com.ceci.claimsworkbenchapi.common.cache.OwnerScopedCacheKey;
 import com.ceci.claimsworkbenchapi.common.dto.PagedResponse;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
 import com.ceci.claimsworkbenchapi.common.exception.ConflictException;
@@ -186,7 +187,7 @@ public class ClaimService {
         Pageable sanitizedPageable = sanitizePageable(pageable);
 
         OwnerClaimListCacheKey cacheKey = new OwnerClaimListCacheKey(
-                currentUser.id(),
+                OwnerScopedCacheKey.SHARED_WORKBENCH_ID,
                 search,
                 status != null ? status.name() : null,
                 market != null ? market.name() : null,
@@ -216,10 +217,12 @@ public class ClaimService {
     @Transactional
     public ClaimDetailResponse updateClaim(UUID claimId, ClaimUpsertRequest request, String ifMatchHeader) {
         AuthenticatedUser currentUser = currentUserProvider.getCurrentUser();
-        Claim claim = findOwnedClaim(claimId, currentUser.id());
+        Claim claim = findExistingClaim(claimId);
 
-        if (!claimMapper.canEdit(claim, currentUser.role())) {
-            throw new ForbiddenOperationException("Contributor can only edit claims in SUBMITTED status");
+        if (!claimMapper.canEdit(claim, currentUser)) {
+            throw new ForbiddenOperationException(
+                    "Contributors can only edit their own claims while status is SUBMITTED"
+            );
         }
 
         Long expectedVersion = resolveExpectedVersion(ifMatchHeader, request.version());
@@ -250,16 +253,16 @@ public class ClaimService {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    cacheEvictor.evictOnClaimMutation(ownerUserId, claimId);
+                    cacheEvictor.evictOnWorkbenchClaimMutation(claimId);
                 }
             });
             return;
         }
-        cacheEvictor.evictOnClaimMutation(ownerUserId, claimId);
+        cacheEvictor.evictOnWorkbenchClaimMutation(claimId);
     }
 
-    private Claim findOwnedClaim(UUID claimId, UUID ownerUserId) {
-        return claimRepository.findWithDetailsByIdAndOwnerUserId(claimId, ownerUserId)
+    private Claim findExistingClaim(UUID claimId) {
+        return claimRepository.findWithDetailsById(claimId)
                 .orElseThrow(() -> new ResourceNotFoundException("Claim not found: " + claimId));
     }
 

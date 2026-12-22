@@ -19,5 +19,8 @@ public interface ClaimEventRepository extends Repository<ClaimEvent, UUID> {
     Optional<ClaimEvent> findById(UUID id);
 
     @EntityGraph(attributePaths = {"actorUser"})
+    List<ClaimEvent> findByClaimIdOrderByCreatedAtAsc(UUID claimId);
+
+    @EntityGraph(attributePaths = {"actorUser"})
     List<ClaimEvent> findByClaimIdAndClaimOwnerUserIdOrderByCreatedAtAsc(UUID claimId, UUID ownerUserId);
 }

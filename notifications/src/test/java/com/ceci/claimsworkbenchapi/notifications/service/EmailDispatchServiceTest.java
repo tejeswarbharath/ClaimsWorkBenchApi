@@ -1,5 +1,7 @@
 package com.ceci.claimsworkbenchapi.notifications.service;
 
+import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
+import com.ceci.claimsworkbenchapi.common.storage.ClaimAttachmentLoader;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent.DocumentReference;
@@ -10,6 +12,11 @@ import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.mail.BodyPart;
+import jakarta.mail.Multipart;
+import jakarta.mail.Part;
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.Test;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.SimpleMailMessage;
@@ -17,10 +24,12 @@ import org.springframework.mail.javamail.JavaMailSender;
 
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -206,6 +215,88 @@ class EmailDispatchServiceTest {
         ))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Recipient email is missing");
+    }
+
+    @Test
+    void attachesStoredDocumentsAcrossAllWorkflowNotificationTypesAndFallsBackFromToSmtpUsername() throws Exception {
+        List<MimeMessage> mimeMessages = new ArrayList<>();
+        JavaMailSender mimeSender = (JavaMailSender) Proxy.newProxyInstance(
+                JavaMailSender.class.getClassLoader(),
+                new Class<?>[]{JavaMailSender.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "createMimeMessage" -> new MimeMessage(Session.getInstance(new Properties()));
+                    case "send" -> {
+                        if (args != null && args[0] instanceof MimeMessage mime) {
+                            mimeMessages.add(mime);
+                        }
+                        yield null;
+                    }
+                    default -> throw new UnsupportedOperationException("Unexpected call: " + method.getName());
+                }
+        );
+
+        byte[] pdfBytes = "%PDF-1.7-EVIDENCE".getBytes(StandardCharsets.UTF_8);
+        ClaimAttachmentLoader attachmentLoader = storageUri -> pdfBytes;
+
+        EmailDispatchService service = new EmailDispatchService(
+                properties(true),
+                mimeSender,
+                CircuitBreakerRegistry.ofDefaults(),
+                BulkheadRegistry.ofDefaults(),
+                new SimpleMeterRegistry(),
+                attachmentLoader,
+                "claims.mailer@gmail.com"
+        );
+
+        for (ClaimNotificationType type : ClaimNotificationType.values()) {
+            ComposedEmail composed = service.dispatch(
+                    baseEvent(type)
+                            .denialReason("Director rejected the claim: Missing police FIR")
+                            .actionComment("Reviewed evidence")
+                            .build()
+            );
+            assertThat(composed.attachedFileNames()).containsExactly("police-report.pdf");
+        }
+
+        assertThat(mimeMessages).hasSize(ClaimNotificationType.values().length);
+        for (MimeMessage mime : mimeMessages) {
+            assertThat(mime.getFrom()[0].toString()).contains("claims.mailer@gmail.com");
+            List<BodyPart> attachments = extractAttachments((Multipart) mime.getContent());
+            assertThat(attachments).hasSize(1);
+            assertThat(attachments.getFirst().getFileName()).isEqualTo("police-report.pdf");
+            assertThat(attachments.getFirst().getInputStream().readAllBytes()).isEqualTo(pdfBytes);
+        }
+
+        EmailDispatchService transientStorageFailureService = new EmailDispatchService(
+                properties(true),
+                mimeSender,
+                CircuitBreakerRegistry.ofDefaults(),
+                BulkheadRegistry.ofDefaults(),
+                new SimpleMeterRegistry(),
+                uri -> {
+                    throw new ServiceUnavailableException("Storage circuit open");
+                },
+                "claims.mailer@gmail.com"
+        );
+
+        assertThatThrownBy(() -> transientStorageFailureService.dispatch(
+                baseEvent(ClaimNotificationType.DIRECTOR_REVIEW_REQUESTED).build()
+        ))
+                .isInstanceOf(EmailDispatchTransientException.class)
+                .hasMessageContaining("police-report.pdf");
+    }
+
+    private static List<BodyPart> extractAttachments(Multipart multipart) throws Exception {
+        List<BodyPart> attachments = new ArrayList<>();
+        for (int i = 0; i < multipart.getCount(); i++) {
+            BodyPart part = multipart.getBodyPart(i);
+            if (Part.ATTACHMENT.equalsIgnoreCase(part.getDisposition()) || part.getFileName() != null) {
+                attachments.add(part);
+            } else if (part.getContent() instanceof Multipart nested) {
+                attachments.addAll(extractAttachments(nested));
+            }
+        }
+        return attachments;
     }
 
     @Test

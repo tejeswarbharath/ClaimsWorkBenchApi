@@ -2,6 +2,7 @@ package com.ceci.claimsworkbenchapi.workflow.service;
 
 import com.ceci.claimsworkbenchapi.auth.dto.AuthenticatedUser;
 import com.ceci.claimsworkbenchapi.auth.entity.UserAccount;
+import com.ceci.claimsworkbenchapi.auth.entity.UserRole;
 import com.ceci.claimsworkbenchapi.auth.repository.UserAccountRepository;
 import com.ceci.claimsworkbenchapi.auth.service.CurrentUserProvider;
 import com.ceci.claimsworkbenchapi.claims.dto.ClaimDetailResponse;
@@ -12,6 +13,7 @@ import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
 import com.ceci.claimsworkbenchapi.common.cache.OwnerScopedCacheEvictor;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
 import com.ceci.claimsworkbenchapi.common.exception.ConflictException;
+import com.ceci.claimsworkbenchapi.common.exception.ForbiddenOperationException;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
 import com.ceci.claimsworkbenchapi.common.exception.UnauthorizedException;
 import com.ceci.claimsworkbenchapi.documents.entity.ClaimDocument;
@@ -182,7 +184,16 @@ public class ClaimWorkflowService {
         TransitionCommitResult commitResult = Objects.requireNonNull(writeTransactionOperations.execute(txStatus -> {
             UserAccount actorUser = userAccountRepository.findById(currentUser.id())
                     .orElseThrow(() -> new UnauthorizedException("Authenticated user account no longer exists"));
-            Claim claim = findOwnedClaim(claimId, currentUser.id());
+            Claim claim = findExistingClaim(claimId);
+
+            if (currentUser.role() != UserRole.ADMIN) {
+                UUID ownerId = claim.getOwnerUser() != null ? claim.getOwnerUser().getId() : null;
+                if (!Objects.equals(ownerId, currentUser.id())) {
+                    throw new ForbiddenOperationException(
+                            "Contributors cannot perform workflow actions on another user's claim"
+                    );
+                }
+            }
 
             Long expectedVersion = resolveOptionalExpectedVersion(ifMatchHeader, request.version());
             if (expectedVersion != null && !Objects.equals(claim.getVersion(), expectedVersion)) {
@@ -204,6 +215,13 @@ public class ClaimWorkflowService {
             if (action.isCommentRequired() && normalizedComment == null) {
                 throw new BusinessValidationException(
                         "A rejection comment is required for action " + action.name()
+                );
+            }
+
+            List<ClaimDocument> documents = claimDocumentRepository.findByClaimIdOrderByUploadedAtDesc(claimId);
+            if (action == WorkflowActionType.SUBMIT_TO_DIRECTOR && documents.isEmpty()) {
+                throw new BusinessValidationException(
+                        "At least one supporting document is required before submitting the claim to the Director"
                 );
             }
 
@@ -234,8 +252,6 @@ public class ClaimWorkflowService {
                             .build()
             );
 
-            List<ClaimDocument> documents = claimDocumentRepository
-                    .findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc(claimId, currentUser.id());
             List<ClaimNotificationEvent> notifications = claimWorkflowMapper.toNotificationEvents(
                     action,
                     savedClaim,
@@ -261,8 +277,8 @@ public class ClaimWorkflowService {
             return new TransitionCommitResult(response, dispatchInTx ? List.of() : notifications);
         }));
 
-        // Evict stale owner-scoped claim, summary, list, and audit caches cleanly after DB commit
-        cacheEvictor.evictOnClaimMutation(currentUser.id(), claimId);
+        // Evict stale workbench summary, list, detail, and audit caches cleanly across all viewers
+        cacheEvictor.evictOnWorkbenchClaimMutation(claimId);
 
         // Dispatch direct notifications strictly after DB commit when outbox persistence is inactive
         if (!commitResult.notifications().isEmpty()) {
@@ -282,8 +298,8 @@ public class ClaimWorkflowService {
         }
     }
 
-    private Claim findOwnedClaim(UUID claimId, UUID ownerUserId) {
-        return claimRepository.findWithDetailsByIdAndOwnerUserId(claimId, ownerUserId)
+    private Claim findExistingClaim(UUID claimId) {
+        return claimRepository.findWithDetailsById(claimId)
                 .orElseThrow(() -> new ResourceNotFoundException("Claim not found: " + claimId));
     }
 

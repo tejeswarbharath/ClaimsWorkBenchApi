@@ -70,11 +70,12 @@ class ClaimDocumentCachingTest {
             assertThat(backend.listQueries.get()).isEqualTo(1);
 
             authenticateAs(backend.other);
-            assertThatThrownBy(() -> service.listDocuments(backend.claim.getId()))
+            assertThat(service.listDocuments(backend.claim.getId())).isEmpty();
+            assertThat(backend.listQueries.get()).isEqualTo(2);
+            assertThatThrownBy(() -> service.listDocuments(UUID.randomUUID()))
                     .isInstanceOf(ResourceNotFoundException.class);
-            assertThat(backend.listQueries.get()).isEqualTo(1);
 
-            // Upload mutates claim documents and evicts owner's documents::list cache entry
+            // Upload mutates claim documents and evicts documents::list cache entries for BOTH owner and Admin
             authenticateAs(backend.owner);
             service.uploadDocument(
                     backend.claim.getId(),
@@ -84,7 +85,11 @@ class ClaimDocumentCachingTest {
             List<ClaimDocumentDto> refreshed = service.listDocuments(backend.claim.getId());
             assertThat(refreshed).hasSize(1);
             assertThat(refreshed.getFirst().fileName()).isEqualTo("invoice.pdf");
-            assertThat(backend.listQueries.get()).isEqualTo(2);
+            assertThat(backend.listQueries.get()).isEqualTo(3);
+
+            authenticateAs(backend.other);
+            assertThat(service.listDocuments(backend.claim.getId())).hasSize(1);
+            assertThat(backend.listQueries.get()).isEqualTo(4);
         }
     }
 
@@ -191,6 +196,10 @@ class ClaimDocumentCachingTest {
 
         ClaimRepository claimRepository() {
             return proxy(ClaimRepository.class, (proxy, method, args) -> {
+                        if ("findWithDetailsById".equals(method.getName())) {
+                            UUID cid = (UUID) args[0];
+                            return claim.getId().equals(cid) ? Optional.of(claim) : Optional.empty();
+                        }
                         if ("findByIdAndOwnerUserId".equals(method.getName())) {
                             UUID cid = (UUID) args[0];
                             UUID oid = (UUID) args[1];
@@ -206,6 +215,14 @@ class ClaimDocumentCachingTest {
 
         ClaimDocumentRepository claimDocumentRepository() {
             return proxy(ClaimDocumentRepository.class, (proxy, method, args) -> switch (method.getName()) {
+                        case "findByClaimIdOrderByUploadedAtDesc" -> {
+                            listQueries.incrementAndGet();
+                            UUID cid = (UUID) args[0];
+                            yield docs.values().stream()
+                                    .filter(d -> Objects.equals(d.getClaim().getId(), cid))
+                                    .sorted(Comparator.comparing(ClaimDocument::getUploadedAt).reversed())
+                                    .toList();
+                        }
                         case "findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc" -> {
                             listQueries.incrementAndGet();
                             UUID cid = (UUID) args[0];

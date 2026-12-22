@@ -100,6 +100,7 @@ class ClaimDocumentControllerWebMvcTest {
     private String adminToken;
     private String contributorToken;
     private UUID contributorClaimId;
+    private UUID adminClaimId;
 
     @BeforeEach
     void setUp() {
@@ -107,6 +108,7 @@ class ClaimDocumentControllerWebMvcTest {
         adminToken = jwtService.generateToken(store.users.get(ADMIN_ID));
         contributorToken = jwtService.generateToken(store.users.get(CONTRIBUTOR_ID));
         contributorClaimId = store.seedClaim(CONTRIBUTOR_ID);
+        adminClaimId = store.seedClaim(ADMIN_ID);
     }
 
     @Test
@@ -192,16 +194,38 @@ class ClaimDocumentControllerWebMvcTest {
                 "estimate-pdf".getBytes(StandardCharsets.UTF_8)
         );
 
-        // Cross-user upload -> 404
+        // Admin CAN list, download, and upload on Contributor's claim
         mockMvc.perform(multipart("/api/claims/{claimId}/documents", contributorClaimId)
                         .file(validFile)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code", is("RESOURCE_NOT_FOUND")));
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.fileName", is("estimate.pdf")));
 
-        // Cross-user list -> 404
         mockMvc.perform(get("/api/claims/{claimId}/documents", contributorClaimId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)));
+
+        // Admin uploads to Admin's claim; Contributor CAN list it, but gets 403 trying to upload to Admin's claim
+        mockMvc.perform(multipart("/api/claims/{claimId}/documents", adminClaimId)
+                        .file(validFile)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/claims/{claimId}/documents", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)));
+
+        mockMvc.perform(multipart("/api/claims/{claimId}/documents", adminClaimId)
+                        .file(validFile)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code", is("FORBIDDEN")));
+
+        // Unknown claim -> 404
+        mockMvc.perform(get("/api/claims/{claimId}/documents", UUID.randomUUID())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code", is("RESOURCE_NOT_FOUND")));
 
@@ -328,6 +352,9 @@ class ClaimDocumentControllerWebMvcTest {
         @Bean
         ClaimRepository claimRepository(InMemoryStore store) {
             return proxy(ClaimRepository.class, (method, args) -> {
+                if ("findWithDetailsById".equals(method.getName())) {
+                    return Optional.ofNullable(store.claims.get((UUID) args[0]));
+                }
                 if ("findByIdAndOwnerUserId".equals(method.getName())
                         || "findWithDetailsByIdAndOwnerUserId".equals(method.getName())) {
                     UUID claimId = (UUID) args[0];
@@ -362,6 +389,22 @@ class ClaimDocumentControllerWebMvcTest {
                                 .build();
                         store.documents.put(id, persisted);
                         return persisted;
+                    }
+                    case "findByClaimIdOrderByUploadedAtDesc" -> {
+                        UUID claimId = (UUID) args[0];
+                        return store.documents.values().stream()
+                                .filter(d -> d.getClaim().getId().equals(claimId))
+                                .sorted(Comparator.comparing(ClaimDocument::getUploadedAt).reversed())
+                                .toList();
+                    }
+                    case "findByIdAndClaimId" -> {
+                        UUID docId = (UUID) args[0];
+                        UUID claimId = (UUID) args[1];
+                        ClaimDocument doc = store.documents.get(docId);
+                        if (doc != null && doc.getClaim().getId().equals(claimId)) {
+                            return Optional.of(doc);
+                        }
+                        return Optional.empty();
                     }
                     case "findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc" -> {
                         UUID claimId = (UUID) args[0];

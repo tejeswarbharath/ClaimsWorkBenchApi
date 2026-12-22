@@ -181,26 +181,43 @@ class ClaimControllerWebMvcTest {
 
         String contributorClaimId = JsonPath.read(contributorCreated.getResponse().getContentAsString(), "$.id");
 
-        mockMvc.perform(post("/api/claims")
+        MvcResult adminCreated = mockMvc.perform(post("/api/claims")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(validPayload("US", "USD")))
                 .andExpect(status().isCreated())
                 .andExpect(header().string(HttpHeaders.ETAG, "\"0\""))
                 .andExpect(jsonPath("$.ownerUserId", is(ADMIN_ID.toString())))
-                .andExpect(jsonPath("$.currency", is("USD")));
+                .andExpect(jsonPath("$.currency", is("USD")))
+                .andReturn();
 
+        String adminOwnClaimId = JsonPath.read(adminCreated.getResponse().getContentAsString(), "$.id");
+
+        // Admin CAN view Contributor claims cleanly (`editableByCurrentUser: true`)
         mockMvc.perform(get("/api/claims/{id}", contributorClaimId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.status", is(404)))
-                .andExpect(jsonPath("$.code", is("RESOURCE_NOT_FOUND")));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id", is(contributorClaimId)))
+                .andExpect(jsonPath("$.editableByCurrentUser", is(true)));
 
-        mockMvc.perform(put("/api/claims/{id}", contributorClaimId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+        // Contributor CAN view Admin claims as read-only (`editableByCurrentUser: false`), but cannot edit -> 403
+        mockMvc.perform(get("/api/claims/{id}", adminOwnClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id", is(adminOwnClaimId)))
+                .andExpect(jsonPath("$.editableByCurrentUser", is(false)));
+
+        mockMvc.perform(put("/api/claims/{id}", adminOwnClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
                         .header(HttpHeaders.IF_MATCH, "\"0\"")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(validPayload("UK", "GBP")))
+                        .content(validPayload("US", "USD")))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status", is(403)))
+                .andExpect(jsonPath("$.code", is("FORBIDDEN")));
+
+        mockMvc.perform(get("/api/claims/{id}", UUID.randomUUID())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.status", is(404)))
                 .andExpect(jsonPath("$.code", is("RESOURCE_NOT_FOUND")));
@@ -214,28 +231,23 @@ class ClaimControllerWebMvcTest {
         mockMvc.perform(get("/api/claims")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
                         .param("status", "SUBMITTED")
-                        .param("market", "UK")
                         .param("page", "0")
                         .param("size", "10")
                         .param("sort", "createdAt,desc"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content", hasSize(1)))
-                .andExpect(jsonPath("$.content[0].id", is(contributorClaimId)))
-                .andExpect(jsonPath("$.totalElements", is(1)));
+                .andExpect(jsonPath("$.content", hasSize(2)))
+                .andExpect(jsonPath("$.totalElements", is(2)));
 
         mockMvc.perform(get("/api/claims/summary")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalClaims", is(1)))
-                .andExpect(jsonPath("$.openClaimsCount", is(1)))
-                .andExpect(jsonPath("$.openEstimatedRepairCosts", is(3200.00)))
-                .andExpect(jsonPath("$.openTotalInsuredSum", is(45000.00)))
-                .andExpect(jsonPath("$.marketExposures", hasSize(1)))
-                .andExpect(jsonPath("$.marketExposures[0].market", is("UK")))
-                .andExpect(jsonPath("$.marketExposures[0].currency", is("GBP")));
+                .andExpect(jsonPath("$.totalClaims", is(2)))
+                .andExpect(jsonPath("$.openClaimsCount", is(2)))
+                .andExpect(jsonPath("$.marketExposures", hasSize(2)));
 
+        // Admin CAN update Contributor's claim cleanly (`ETag` advances to "1")
         mockMvc.perform(put("/api/claims/{id}", contributorClaimId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                         .header(HttpHeaders.IF_MATCH, "\"0\"")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(validPayload("US", "USD")))
@@ -371,18 +383,49 @@ class ClaimControllerWebMvcTest {
                                 claimStore.put(claim.getId(), claim);
                                 yield claim;
                             }
+                            case "findWithDetailsById" -> Optional.ofNullable(claimStore.get((UUID) args[0]));
                             case "findWithDetailsByIdAndOwnerUserId" -> Optional.ofNullable(claimStore.get((UUID) args[0]))
                                     .filter(c -> Objects.equals(c.getOwnerUser().getId(), args[1]));
                             case "findAll" -> {
                                 if (args.length == 2 && args[0] instanceof Specification<?> && args[1] instanceof Pageable pageable) {
-                                    UUID ownerId = currentUserProvider.getCurrentUser().id();
-                                    List<Claim> owned = claimStore.values().stream()
-                                            .filter(c -> Objects.equals(c.getOwnerUser().getId(), ownerId))
-                                            .toList();
-                                    yield new PageImpl<>(owned, pageable, owned.size());
+                                    List<Claim> all = List.copyOf(claimStore.values());
+                                    yield new PageImpl<>(all, pageable, all.size());
                                 }
                                 throw new UnsupportedOperationException("Unexpected findAll");
                             }
+                            case "aggregateSummaryAll" -> claimStore.values().stream()
+                                    .map(claim -> new ClaimAggregateProjection() {
+                                        @Override
+                                        public ClaimStatus getStatus() {
+                                            return claim.getStatus();
+                                        }
+
+                                        @Override
+                                        public Market getMarket() {
+                                            return claim.getPolicy().getMarket();
+                                        }
+
+                                        @Override
+                                        public String getCurrency() {
+                                            return claim.getPolicy().getCurrency();
+                                        }
+
+                                        @Override
+                                        public long getClaimCount() {
+                                            return 1L;
+                                        }
+
+                                        @Override
+                                        public BigDecimal getRepairSum() {
+                                            return claim.getEstimatedTotalRepairCosts();
+                                        }
+
+                                        @Override
+                                        public BigDecimal getInsuredSum() {
+                                            return claim.getTotalInsuredSum();
+                                        }
+                                    })
+                                    .toList();
                             case "aggregateSummaryByOwnerUserId" -> {
                                 UUID ownerId = (UUID) args[0];
                                 yield claimStore.values().stream()

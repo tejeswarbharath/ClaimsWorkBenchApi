@@ -18,6 +18,9 @@ import java.util.UUID;
 
 public interface ClaimRepository extends JpaRepository<Claim, UUID>, JpaSpecificationExecutor<Claim> {
 
+    @EntityGraph(attributePaths = {"claimant", "policy", "ownerUser"})
+    Optional<Claim> findWithDetailsById(UUID id);
+
     Optional<Claim> findByIdAndOwnerUserId(UUID id, UUID ownerUserId);
 
     @EntityGraph(attributePaths = {"claimant", "policy"})
@@ -30,6 +33,19 @@ public interface ClaimRepository extends JpaRepository<Claim, UUID>, JpaSpecific
     Page<Claim> findByOwnerUserId(UUID ownerUserId, Pageable pageable);
 
     long countByOwnerUserIdAndStatusIn(UUID ownerUserId, Collection<ClaimStatus> statuses);
+
+    @Query("""
+            SELECT c.status AS status,
+                   p.market AS market,
+                   p.currency AS currency,
+                   COUNT(c.id) AS claimCount,
+                   SUM(c.estimatedTotalRepairCosts) AS repairSum,
+                   SUM(c.totalInsuredSum) AS insuredSum
+            FROM Claim c
+            JOIN c.policy p
+            GROUP BY c.status, p.market, p.currency
+            """)
+    List<ClaimAggregateProjection> aggregateSummaryAll();
 
     @Query("""
             SELECT c.status AS status,

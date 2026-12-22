@@ -80,14 +80,23 @@ services:
       - key: NOTIFICATIONS_OUTBOX_RELAY_ENABLED
         value: "true"
 
-      # Outbound Email / SMTP (set NOTIFICATIONS_MAIL_ENABLED=true when SMTP relay is configured;
-      # add SPRING_MAIL_USERNAME / SPRING_MAIL_PASSWORD / SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH in Render if needed)
+      # Outbound Email / SMTP (set NOTIFICATIONS_MAIL_ENABLED=true when SMTP relay is configured)
       - key: NOTIFICATIONS_MAIL_ENABLED
         value: "false"
       - key: MAIL_HOST
         sync: false
       - key: MAIL_PORT
         value: "587"
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: MAIL_SMTP_AUTH
+        value: "true"
+      - key: MAIL_SMTP_STARTTLS
+        value: "true"
+      - key: MAIL_SMTP_STARTTLS_REQUIRED
+        value: "true"
       - key: NOTIFICATIONS_MAIL_FROM
         value: noreply@protectyou-insurance.local
       - key: NOTIFICATIONS_MAIL_REPLY_TO

@@ -66,26 +66,32 @@ class ClaimCachingIntegrationTest {
     }
 
     @Test
-    void cachesOwnerScopedReadsIsolatesCrossUserKeysAndEvictsOnCreateAndUpdate() {
+    void cachesSharedReadsPreservesViewerPermissionsAndEvictsAcrossViewersOnMutation() {
         try (AnnotationConfigApplicationContext context =
                      new AnnotationConfigApplicationContext(CachingTestConfig.class)) {
             ClaimService claimService = context.getBean(ClaimService.class);
             InMemoryClaimBackend backend = context.getBean(InMemoryClaimBackend.class);
 
             Claim claimA = backend.seedClaim(backend.userA, Market.US, "USD", new BigDecimal("1200.00"));
-            backend.seedClaim(backend.userB, Market.UK, "GBP", new BigDecimal("5000.00"));
+            Claim claimB = backend.seedClaim(backend.userB, Market.UK, "GBP", new BigDecimal("5000.00"));
 
-            // 1. User A reads detail, summary, and list twice -> backend repository invoked only once each
+            // 1. User A (Contributor) reads detail, summary, and list twice -> backend repository invoked only once each
             authenticateAs(backend.userA);
             ClaimDetailResponse firstDetail = claimService.getClaim(claimA.getId());
             ClaimDetailResponse secondDetail = claimService.getClaim(claimA.getId());
             assertThat(secondDetail).isEqualTo(firstDetail);
+            assertThat(firstDetail.editableByCurrentUser()).isTrue();
             assertThat(backend.detailQueries.get()).isEqualTo(1);
+
+            // User A views Admin's claimB as read-only (editableByCurrentUser = false)
+            ClaimDetailResponse contribViewingB = claimService.getClaim(claimB.getId());
+            assertThat(contribViewingB.editableByCurrentUser()).isFalse();
+            assertThat(backend.detailQueries.get()).isEqualTo(2);
 
             DashboardSummaryResponse summaryA1 = claimService.getDashboardSummary();
             DashboardSummaryResponse summaryA2 = claimService.getDashboardSummary();
             assertThat(summaryA2).isEqualTo(summaryA1);
-            assertThat(summaryA1.openEstimatedRepairCosts()).isEqualByComparingTo("1200.00");
+            assertThat(summaryA1.openEstimatedRepairCosts()).isEqualByComparingTo("6200.00");
             assertThat(backend.summaryQueries.get()).isEqualTo(1);
 
             PagedResponse<ClaimSummaryItemDto> listA1 = claimService.listClaims(
@@ -94,28 +100,32 @@ class ClaimCachingIntegrationTest {
             PagedResponse<ClaimSummaryItemDto> listA2 = claimService.listClaims(
                     "alice", ClaimStatus.SUBMITTED, null, null, null, PageRequest.of(0, 10)
             );
-            assertThat(listA1.totalElements()).isEqualTo(1);
+            assertThat(listA1.totalElements()).isEqualTo(2);
             assertThat(listA2).isEqualTo(listA1);
             assertThat(backend.listQueries.get()).isEqualTo(1);
 
-            // 2. User B (even as ADMIN) NEVER receives User A's cached claim, summary, or list
+            // 2. User B (Admin) views claimB with editableByCurrentUser = true (NEVER receives Contributor's false flag!)
             authenticateAs(backend.userB);
-            assertThatThrownBy(() -> claimService.getClaim(claimA.getId()))
-                    .isInstanceOf(ResourceNotFoundException.class);
-            assertThat(backend.detailQueries.get()).isEqualTo(2);
+            ClaimDetailResponse adminViewingB = claimService.getClaim(claimB.getId());
+            assertThat(adminViewingB.editableByCurrentUser()).isTrue();
+            assertThat(backend.detailQueries.get()).isEqualTo(3);
 
+            // Admin reuses warm shared summary & list caches seamlessly
             DashboardSummaryResponse summaryB = claimService.getDashboardSummary();
-            assertThat(summaryB.openEstimatedRepairCosts()).isEqualByComparingTo("5000.00");
-            assertThat(backend.summaryQueries.get()).isEqualTo(2);
+            assertThat(summaryB.openEstimatedRepairCosts()).isEqualByComparingTo("6200.00");
+            assertThat(backend.summaryQueries.get()).isEqualTo(1);
 
             PagedResponse<ClaimSummaryItemDto> listB = claimService.listClaims(
                     null, null, null, null, null, PageRequest.of(0, 10)
             );
-            assertThat(listB.totalElements()).isEqualTo(1);
-            assertThat(listB.content().getFirst().currency()).isEqualTo("GBP");
+            assertThat(listB.totalElements()).isEqualTo(2);
             assertThat(backend.listQueries.get()).isEqualTo(2);
 
-            // 3. Updating User A's claim evicts ONLY User A's detail, summary, and list caches
+            // Admin also loads Contributor's claimA into Admin's detail cache
+            assertThat(claimService.getClaim(claimA.getId()).editableByCurrentUser()).isTrue();
+            assertThat(backend.detailQueries.get()).isEqualTo(4);
+
+            // 3. Updating Contributor's claimA evicts BOTH users' detail entries for claimA + shared summary & list
             authenticateAs(backend.userA);
             ClaimDetailResponse updated = claimService.updateClaim(
                     claimA.getId(),
@@ -123,34 +133,38 @@ class ClaimCachingIntegrationTest {
                     "\"0\""
             );
             assertThat(updated.version()).isEqualTo(1L);
-            assertThat(backend.detailQueries.get()).isEqualTo(3);
+            assertThat(backend.detailQueries.get()).isEqualTo(5);
 
-            ClaimDetailResponse refreshedDetail = claimService.getClaim(claimA.getId());
-            assertThat(refreshedDetail.version()).isEqualTo(1L);
-            assertThat(refreshedDetail.estimatedTotalRepairCosts()).isEqualByComparingTo("2400.00");
-            assertThat(backend.detailQueries.get()).isEqualTo(4);
+            ClaimDetailResponse refreshedDetailA = claimService.getClaim(claimA.getId());
+            assertThat(refreshedDetailA.version()).isEqualTo(1L);
+            assertThat(refreshedDetailA.estimatedTotalRepairCosts()).isEqualByComparingTo("2400.00");
+            assertThat(backend.detailQueries.get()).isEqualTo(6);
+
+            // Admin immediately observes Contributor's updated claimA without stale detail cache!
+            authenticateAs(backend.userB);
+            ClaimDetailResponse adminSeesUpdatedA = claimService.getClaim(claimA.getId());
+            assertThat(adminSeesUpdatedA.version()).isEqualTo(1L);
+            assertThat(adminSeesUpdatedA.estimatedTotalRepairCosts()).isEqualByComparingTo("2400.00");
+            assertThat(backend.detailQueries.get()).isEqualTo(7);
 
             DashboardSummaryResponse refreshedSummary = claimService.getDashboardSummary();
-            assertThat(refreshedSummary.openEstimatedRepairCosts()).isEqualByComparingTo("2400.00");
-            assertThat(backend.summaryQueries.get()).isEqualTo(3);
+            assertThat(refreshedSummary.openEstimatedRepairCosts()).isEqualByComparingTo("7400.00");
+            assertThat(backend.summaryQueries.get()).isEqualTo(2);
 
-            claimService.listClaims("alice", ClaimStatus.SUBMITTED, null, null, null, PageRequest.of(0, 10));
-            assertThat(backend.listQueries.get()).isEqualTo(3);
+            // Unrelated claimB stayed warm in Admin's detail cache!
+            claimService.getClaim(claimB.getId());
+            assertThat(backend.detailQueries.get()).isEqualTo(7);
 
-            // User B's summary & list cache stayed warm (no increase in User B DB hits!)
-            authenticateAs(backend.userB);
-            claimService.getDashboardSummary();
-            claimService.listClaims(null, null, null, null, null, PageRequest.of(0, 10));
-            assertThat(backend.summaryQueries.get()).isEqualTo(3);
-            assertThat(backend.listQueries.get()).isEqualTo(3);
-
-            // 4. Creating a second claim for User A also evicts User A's summary/list caches
+            // 4. Creating a second claim also evicts shared summary & list caches
             authenticateAs(backend.userA);
             claimService.createClaim(request(Market.US, "USD", new BigDecimal("600.00"), null));
             DashboardSummaryResponse afterCreate = claimService.getDashboardSummary();
-            assertThat(afterCreate.totalClaims()).isEqualTo(2L);
-            assertThat(afterCreate.openEstimatedRepairCosts()).isEqualByComparingTo("3000.00");
-            assertThat(backend.summaryQueries.get()).isEqualTo(4);
+            assertThat(afterCreate.totalClaims()).isEqualTo(3L);
+            assertThat(afterCreate.openEstimatedRepairCosts()).isEqualByComparingTo("8000.00");
+            assertThat(backend.summaryQueries.get()).isEqualTo(3);
+
+            assertThatThrownBy(() -> claimService.getClaim(UUID.randomUUID()))
+                    .isInstanceOf(ResourceNotFoundException.class);
         }
     }
 
@@ -328,6 +342,10 @@ class ClaimCachingIntegrationTest {
 
         ClaimRepository claimRepository() {
             return proxy(ClaimRepository.class, (proxy, method, args) -> switch (method.getName()) {
+                        case "findWithDetailsById" -> {
+                            detailQueries.incrementAndGet();
+                            yield Optional.ofNullable(claims.get((UUID) args[0]));
+                        }
                         case "findWithDetailsByIdAndOwnerUserId" -> {
                             detailQueries.incrementAndGet();
                             UUID claimId = (UUID) args[0];
@@ -347,6 +365,42 @@ class ClaimCachingIntegrationTest {
                             }
                             claims.put(c.getId(), c);
                             yield c;
+                        }
+                        case "aggregateSummaryAll" -> {
+                            summaryQueries.incrementAndGet();
+                            yield claims.values().stream()
+                                    .map(c -> (ClaimAggregateProjection) new ClaimAggregateProjection() {
+                                        @Override
+                                        public ClaimStatus getStatus() {
+                                            return c.getStatus();
+                                        }
+
+                                        @Override
+                                        public Market getMarket() {
+                                            return c.getPolicy().getMarket();
+                                        }
+
+                                        @Override
+                                        public String getCurrency() {
+                                            return c.getPolicy().getCurrency();
+                                        }
+
+                                        @Override
+                                        public long getClaimCount() {
+                                            return 1L;
+                                        }
+
+                                        @Override
+                                        public BigDecimal getRepairSum() {
+                                            return c.getEstimatedTotalRepairCosts();
+                                        }
+
+                                        @Override
+                                        public BigDecimal getInsuredSum() {
+                                            return c.getTotalInsuredSum();
+                                        }
+                                    })
+                                    .toList();
                         }
                         case "aggregateSummaryByOwnerUserId" -> {
                             summaryQueries.incrementAndGet();
@@ -389,10 +443,7 @@ class ClaimCachingIntegrationTest {
                         case "findAll" -> {
                             listQueries.incrementAndGet();
                             Pageable pageable = (Pageable) args[1];
-                            AuthenticatedUser current = new CurrentUserProvider().getCurrentUser();
-                            List<Claim> matching = claims.values().stream()
-                                    .filter(c -> Objects.equals(c.getOwnerUser().getId(), current.id()))
-                                    .toList();
+                            List<Claim> matching = List.copyOf(claims.values());
                             yield new PageImpl<>(matching, pageable, matching.size());
                         }
                         default -> throw new UnsupportedOperationException("Unexpected call: " + method.getName());

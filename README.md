@@ -76,8 +76,8 @@ When `app.auth.seed-dummy-users=true` (enabled in base and `local` profiles, dis
 
 | Role | Name | Email | Password | Permissions |
 | --- | --- | --- | --- | --- |
-| `ADMIN` (`Admin`) | Aarav Mehta | `admin@protectyou.insure` | `Admin@123` | Can edit their own claims in any status |
-| `CONTRIBUTOR` (`Contributor`) | Maya Lin | `contributor@protectyou.insure` | `Contributor@123` | Can edit their own claims only while in `SUBMITTED` status |
+| `ADMIN` (`Admin`) | Aarav Mehta | `admin@protectyou.insure` | `Admin@123` | View all claims; edit, upload documents, and approve/transition both own and Contributor claims in any status |
+| `CONTRIBUTOR` (`Contributor`) | Maya Lin | `contributor@protectyou.insure` | `Contributor@123` | View all claims; edit/upload/submit only their own claims while `SUBMITTED` (view-only on Admin claims) |
 
 ### JWT Login Flow (`/api/auth/*`)
 1. Authenticate via `POST /api/auth/login` (public) with `{ "email": "...", "password": "..." }` (email is trimmed and matched case-insensitively).
@@ -85,16 +85,16 @@ When `app.auth.seed-dummy-users=true` (enabled in base and `local` profiles, dis
 3. Send `Authorization: Bearer <accessToken>` on protected routes (`/api/auth/me`, `/api/claims/**`).
 4. Verify current profile via `GET /api/auth/me` (authenticated). Unauthenticated, invalid, or expired Bearer calls return `401 Unauthorized` with the standard `ApiError` payload.
 
-### Owner-Scoped Claims Endpoints (`/api/claims/*`)
-All `/api/claims/**` endpoints strictly scope data to `ownerUserId == currentUser.id()` (accessing another user's claim returns `404 RESOURCE_NOT_FOUND`):
+### Shared Visibility & Role-Scoped Claims Endpoints (`/api/claims/*`)
+Both `ADMIN` and `CONTRIBUTOR` users can view claims, exposure metrics, supporting documents, and audit timelines across the workbench (`GET`), while mutations enforce role and creator permissions (`ADMIN` on any claim in any status; `CONTRIBUTOR` only on their own `SUBMITTED` claims -> `403 FORBIDDEN` otherwise):
 
 | Method & Path | Purpose | Notable Behavior / Headers |
 | --- | --- | --- |
 | `POST /api/claims` | Create a new claim | Validates all 25 form fields + market/currency (auto-resolving currency if omitted), saves in `SUBMITTED`, publishes `ClaimCreatedDomainEvent` for initial `ClaimEvent` audit row; returns `201 Created`, `Location`, and `ETag` |
-| `GET /api/claims` | List owner's claims | Supports `search`, `status`, `market`, `asset`, `adjuster`, `page`, `size` (1–100), and whitelisted `sort` fields (e.g. `createdAt,desc`, `market,asc`, `claimantName,asc`) |
-| `GET /api/claims/summary` | Dashboard summary | Scoped JPQL `GROUP BY` aggregation returning status counts and open liability exposure grouped by market & currency |
-| `GET /api/claims/{id}` | Get claim details | Returns `ClaimDetailResponse` and `ETag: "<version>"` |
-| `PUT /api/claims/{id}` | Update claim details | Enforces role/status rules (`403 FORBIDDEN` for `CONTRIBUTOR` outside `SUBMITTED`) and optimistic locking via `If-Match` / `version`, returning updated `ETag` |
+| `GET /api/claims` | List workbench claims | Shared visibility across Admin & Contributor; supports `search`, `status`, `market`, `asset`, `adjuster`, `page`, `size` (1–100), and whitelisted `sort` fields (e.g. `createdAt,desc`, `market,asc`, `claimantName,asc`) |
+| `GET /api/claims/summary` | Dashboard summary | Workbench-wide JPQL `GROUP BY` aggregation returning status counts and open liability exposure grouped by market & currency |
+| `GET /api/claims/{id}` | Get claim details | Returns `ClaimDetailResponse` (`editableByCurrentUser` computed per viewer role & creator) and `ETag: "<version>"` |
+| `PUT /api/claims/{id}` | Update claim details | Enforces role/status rules (`403 FORBIDDEN` for `CONTRIBUTOR` on another user's claim or outside `SUBMITTED`) and optimistic locking via `If-Match` / `version`, returning updated `ETag` |
 
 ### Optimistic Locking (`ETag` / `If-Match`)
 - `POST /api/claims`, `GET /api/claims/{id}`, and `PUT /api/claims/{id}` return `ETag: "<version>"` (starting at `"0"`).
@@ -102,7 +102,7 @@ All `/api/claims/**` endpoints strictly scope data to `ownerUserId == currentUse
 - Missing, blank, or non-numeric `If-Match` returns `400 BUSINESS_VALIDATION_ERROR`; a stale version or concurrent update returns `409 CONFLICT`.
 
 ### Claim Workflow & Immutable Audit Timeline (Phase 4)
-All workflow endpoints are strictly owner-scoped (`404` on unknown or another user's claim) and support optional `If-Match` / body `version` optimistic locking (`409` on mismatch):
+Both roles can read claim timelines (`404` only if the claim ID does not exist); workflow mutations allow `ADMIN` on any claim and `CONTRIBUTOR` only on their own claim (`403 FORBIDDEN` otherwise), and enforce optional `If-Match` / body `version` optimistic locking (`409` on mismatch). `SUBMIT_TO_DIRECTOR` requires at least one uploaded supporting document (`400` otherwise):
 
 | Method & Path | Purpose | Notable Behavior |
 | --- | --- | --- |
@@ -128,8 +128,10 @@ All workflow endpoints are strictly owner-scoped (`404` on unknown or another us
   - `local` (`LocalDocumentStorageAdapter`, default in base/`local`/`test`): writes files under `DOCUMENT_LOCAL_DIR` (`./data/claim-documents` locally) while preserving `gs://...` URI and `https://console.cloud.google.com/...` metadata in `claim_documents`.
   - `gcs` (`GcsDocumentStorageAdapter`, default in `prod`): uploads/downloads via GCS JSON API using `DOCUMENT_GCS_BUCKET`, `DOCUMENT_GCS_PREFIX`, and `DOCUMENT_GCS_ACCESS_TOKEN`.
 
-### Kafka & Mailpit Notifications
-- When `app.notifications.kafka.enabled=true` (enabled in `local` profile), `ClaimWorkflowService` writes notifications atomically into `transactional_outbox` (`OutboxClaimNotificationPublisher`) inside the workflow transaction, and `OutboxRelayService` relays due rows to `claims.notifications` via `KafkaClaimNotificationProducer` (`localhost:9092`), while `ClaimNotificationConsumer` deduplicates via `processed_events` and dispatches emails through `EmailDispatchService` (`JavaMailSender` -> Mailpit `localhost:1025`, Web UI at `http://localhost:8025`). Exhausted or invalid Kafka records route to `claims.notifications.dlt` via `DefaultErrorHandler` + `DeadLetterPublishingRecoverer`.
+### Kafka, Mailpit & Real SMTP Notifications (with MIME Document Attachments)
+- Every workflow email (`DIRECTOR_REVIEW_REQUESTED`, `FINANCE_REVIEW_REQUESTED`, `CUSTOMER_CLAIM_DENIED`, `PARTNER_REPAIR_DISPATCHED`, `CUSTOMER_REPAIR_IN_PROGRESS` CC'ing Adjuster, and `CUSTOMER_CLAIM_COMPLETED`) loads stored claim documents via `ClaimAttachmentLoader` and attaches the actual file bytes as `MimeMessage` attachments alongside storage URIs and review links.
+- When `app.notifications.kafka.enabled=true` (enabled in `local` profile), `ClaimWorkflowService` writes notifications atomically into `transactional_outbox` (`OutboxClaimNotificationPublisher`) inside the workflow transaction, and `OutboxRelayService` relays due rows to `claims.notifications` via `KafkaClaimNotificationProducer` (`localhost:9092`), while `ClaimNotificationConsumer` deduplicates via `processed_events` and dispatches emails through `EmailDispatchService` (`JavaMailSender` -> Mailpit `localhost:1025`, Web UI at `http://localhost:8025` by default). Exhausted or invalid Kafka records route to `claims.notifications.dlt` via `DefaultErrorHandler` + `DeadLetterPublishingRecoverer`.
+- **Sending to Real Email Inboxes (e.g., Gmail / Outlook / SMTP Relay):** Override `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_SMTP_AUTH=true`, `MAIL_SMTP_STARTTLS=true`, `MAIL_SMTP_STARTTLS_REQUIRED=true` (and optionally `NOTIFICATIONS_MAIL_FROM` matching `MAIL_USERNAME`, which `EmailDispatchService` also falls back to automatically if `from` is left at the `.local` placeholder).
 - When Kafka is disabled (`app.notifications.kafka.enabled=false`, default in `test`/`prod` unless overridden), notifications either stay in-process (`LoggingClaimNotificationPublisher` when `outbox.enabled=false`) or relay directly through `EmailDispatchService` (dry-run logging when `NOTIFICATIONS_MAIL_ENABLED=false`).
 
 ---

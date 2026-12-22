@@ -2,11 +2,13 @@ package com.ceci.claimsworkbenchapi.common.cache;
 
 import java.util.UUID;
 
-/**
- * Marker contract ensuring every cached domain entry includes the authenticated ownerUserId
- * so cross-user cache leakage is structurally prevented and single-owner eviction is safe.
- */
-public interface OwnerScopedCacheKey {
+public sealed interface OwnerScopedCacheKey
+        permits OwnerClaimCacheKey, OwnerSummaryCacheKey, OwnerClaimListCacheKey {
+
+    /**
+     * Sentinel identifier used for workbench-wide shared views visible to both Admin and Contributor.
+     */
+    UUID SHARED_WORKBENCH_ID = UUID.fromString("00000000-0000-0000-0000-000000000000");
 
     UUID ownerUserId();
 }

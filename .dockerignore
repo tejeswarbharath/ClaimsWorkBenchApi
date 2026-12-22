@@ -1,0 +1,15 @@
+target/
+*/target/
+.git/
+.gitignore
+.gitattributes
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+data/
+HELP.md
+*.md
+docker-compose.yml
+render.yaml

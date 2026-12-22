@@ -1,0 +1,104 @@
+# Render Blueprint for ProtectYou Claims Workbench API (Spring Boot 4 / Java 21)
+# Connects to external NeonDB PostgreSQL (pooler + direct Flyway URL), Google Cloud Storage,
+# managed Kafka (optional toggle), and SMTP relay / Netlify frontend CORS origin.
+
+services:
+  - type: web
+    name: claims-workbench-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    region: oregon
+    autoDeploy: true
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: prod
+
+      # NeonDB PostgreSQL (set DB_URL to Neon pooled endpoint; FLYWAY_DB_URL to Neon direct endpoint)
+      - key: DB_URL
+        sync: false
+      - key: FLYWAY_DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: FLYWAY_DB_USERNAME
+        sync: false
+      - key: FLYWAY_DB_PASSWORD
+        sync: false
+
+      # Security & CORS
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRATION_MINUTES
+        value: "480"
+      - key: JWT_ISSUER
+        value: claims-workbench-api
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: SEED_DUMMY_USERS
+        value: "false"
+      - key: OPENAPI_DOCS_ENABLED
+        value: "false"
+      - key: SWAGGER_UI_ENABLED
+        value: "false"
+
+      # Google Cloud Storage document adapter (application-prod.yml defaults mode to gcs)
+      - key: DOCUMENT_STORAGE_MODE
+        value: gcs
+      - key: DOCUMENT_GCS_BUCKET
+        sync: false
+      - key: DOCUMENT_GCS_PREFIX
+        value: claims
+      - key: DOCUMENT_MAX_FILE_SIZE_BYTES
+        value: "10485760"
+      - key: DOCUMENT_GCS_API_BASE_URL
+        value: https://storage.googleapis.com
+      - key: DOCUMENT_GCS_ACCESS_TOKEN
+        sync: false
+      - key: DOCUMENT_GCS_CONNECT_TIMEOUT_MS
+        value: "3000"
+      - key: DOCUMENT_GCS_READ_TIMEOUT_MS
+        value: "15000"
+
+      # Kafka & Outbox relay (set NOTIFICATIONS_KAFKA_ENABLED=true when managed Kafka is attached)
+      - key: KAFKA_BOOTSTRAP_SERVERS
+        sync: false
+      - key: NOTIFICATIONS_KAFKA_ENABLED
+        value: "false"
+      - key: NOTIFICATIONS_KAFKA_TOPIC
+        value: claims.notifications
+      - key: NOTIFICATIONS_KAFKA_DLT_TOPIC
+        value: claims.notifications.dlt
+      - key: NOTIFICATIONS_KAFKA_CONSUMER_GROUP
+        value: claims-workbench-notifications
+      - key: NOTIFICATIONS_OUTBOX_ENABLED
+        value: "true"
+      - key: NOTIFICATIONS_OUTBOX_RELAY_ENABLED
+        value: "true"
+
+      # Outbound Email / SMTP (set NOTIFICATIONS_MAIL_ENABLED=true when SMTP relay is configured;
+      # add SPRING_MAIL_USERNAME / SPRING_MAIL_PASSWORD / SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH in Render if needed)
+      - key: NOTIFICATIONS_MAIL_ENABLED
+        value: "false"
+      - key: MAIL_HOST
+        sync: false
+      - key: MAIL_PORT
+        value: "587"
+      - key: NOTIFICATIONS_MAIL_FROM
+        value: noreply@protectyou-insurance.local
+      - key: NOTIFICATIONS_MAIL_REPLY_TO
+        value: claims-support@protectyou-insurance.local
+      - key: APP_PUBLIC_BASE_URL
+        sync: false
+      - key: FINANCE_NOTIFICATION_EMAIL
+        value: finance@protectyou-insurance.local
+      - key: FINANCE_NOTIFICATION_NAME
+        value: ProtectYou Finance Team
+
+      # Caffeine Cache
+      - key: CACHE_ENABLED
+        value: "true"

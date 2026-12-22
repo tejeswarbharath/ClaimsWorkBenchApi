@@ -1,15 +1,19 @@
 package com.ceci.claimsworkbenchapi.documents.service;
 
 import com.ceci.claimsworkbenchapi.documents.config.DocumentStorageProperties;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.Executors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -28,7 +32,9 @@ class GcsDocumentStorageAdapterTest {
                 "claims",
                 10_485_760L,
                 "https://storage.googleapis.com",
-                "gcp-oauth-token"
+                "gcp-oauth-token",
+                3_000L,
+                15_000L
         );
         RestClient.Builder builder = RestClient.builder().baseUrl(props.gcsApiBaseUrl());
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -96,7 +102,9 @@ class GcsDocumentStorageAdapterTest {
                 "claims",
                 10_485_760L,
                 "https://storage.googleapis.com",
-                ""
+                "",
+                3_000L,
+                15_000L
         );
         GcsDocumentStorageAdapter adapter = new GcsDocumentStorageAdapter(props);
 
@@ -109,5 +117,44 @@ class GcsDocumentStorageAdapterTest {
         ))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("gcs-access-token");
+    }
+
+    @Test
+    void shouldAbortSlowGcsResponsesAtConfiguredReadTimeout() throws Exception {
+        HttpServer slowServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        slowServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        slowServer.createContext("/", exchange -> {
+            try {
+                Thread.sleep(600);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            byte[] payload = "late".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            exchange.getResponseBody().write(payload);
+            exchange.close();
+        });
+        slowServer.start();
+
+        try {
+            int port = slowServer.getAddress().getPort();
+            DocumentStorageProperties props = new DocumentStorageProperties(
+                    DocumentStorageProperties.StorageMode.GCS,
+                    "./data/claim-documents",
+                    "protectyou-claims-documents",
+                    "claims",
+                    10_485_760L,
+                    "http://127.0.0.1:" + port,
+                    "gcp-oauth-token",
+                    500L,
+                    150L
+            );
+            GcsDocumentStorageAdapter adapter = new GcsDocumentStorageAdapter(props);
+
+            assertThatThrownBy(() -> adapter.load("gs://protectyou-claims-documents/claims/1/report.pdf"))
+                    .isInstanceOf(RestClientException.class);
+        } finally {
+            slowServer.stop(0);
+        }
     }
 }

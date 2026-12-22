@@ -8,6 +8,7 @@ import com.ceci.claimsworkbenchapi.claims.entity.Claim;
 import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
+import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
 import com.ceci.claimsworkbenchapi.common.exception.UnauthorizedException;
 import com.ceci.claimsworkbenchapi.documents.config.DocumentStorageProperties;
 import com.ceci.claimsworkbenchapi.documents.dto.ClaimDocumentDownload;
@@ -15,6 +16,16 @@ import com.ceci.claimsworkbenchapi.documents.dto.ClaimDocumentDto;
 import com.ceci.claimsworkbenchapi.documents.entity.ClaimDocument;
 import com.ceci.claimsworkbenchapi.documents.mapper.ClaimDocumentMapper;
 import com.ceci.claimsworkbenchapi.documents.repository.ClaimDocumentRepository;
+import io.github.resilience4j.bulkhead.Bulkhead;
+import io.github.resilience4j.bulkhead.BulkheadFullException;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,10 +44,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 @Slf4j
 @Service
 public class ClaimDocumentService {
+
+    public static final String RESILIENCE_INSTANCE = "documentStorage";
 
     private static final int MAX_FILENAME_LENGTH = 255;
 
@@ -74,6 +88,9 @@ public class ClaimDocumentService {
     private final CurrentUserProvider currentUserProvider;
     private final TransactionOperations writeTransactionOperations;
     private final TransactionOperations readTransactionOperations;
+    private final CircuitBreaker storageCircuitBreaker;
+    private final Bulkhead storageBulkhead;
+    private final Counter storageFallbackCounter;
 
     @Autowired
     public ClaimDocumentService(
@@ -84,7 +101,10 @@ public class ClaimDocumentService {
             DocumentStorageProperties properties,
             ClaimDocumentMapper claimDocumentMapper,
             CurrentUserProvider currentUserProvider,
-            ObjectProvider<PlatformTransactionManager> transactionManagerProvider
+            ObjectProvider<PlatformTransactionManager> transactionManagerProvider,
+            ObjectProvider<CircuitBreakerRegistry> circuitBreakerRegistryProvider,
+            ObjectProvider<BulkheadRegistry> bulkheadRegistryProvider,
+            ObjectProvider<MeterRegistry> meterRegistryProvider
     ) {
         this(
                 claimRepository,
@@ -95,7 +115,10 @@ public class ClaimDocumentService {
                 claimDocumentMapper,
                 currentUserProvider,
                 createWriteTx(transactionManagerProvider.getIfAvailable()),
-                createReadTx(transactionManagerProvider.getIfAvailable())
+                createReadTx(transactionManagerProvider.getIfAvailable()),
+                circuitBreakerRegistryProvider.getIfAvailable(ClaimDocumentService::createDefaultCircuitBreakerRegistry),
+                bulkheadRegistryProvider.getIfAvailable(BulkheadRegistry::ofDefaults),
+                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new)
         );
     }
 
@@ -117,7 +140,10 @@ public class ClaimDocumentService {
                 claimDocumentMapper,
                 currentUserProvider,
                 TransactionOperations.withoutTransaction(),
-                TransactionOperations.withoutTransaction()
+                TransactionOperations.withoutTransaction(),
+                createDefaultCircuitBreakerRegistry(),
+                BulkheadRegistry.ofDefaults(),
+                new SimpleMeterRegistry()
         );
     }
 
@@ -132,6 +158,36 @@ public class ClaimDocumentService {
             TransactionOperations writeTransactionOperations,
             TransactionOperations readTransactionOperations
     ) {
+        this(
+                claimRepository,
+                claimDocumentRepository,
+                userAccountRepository,
+                documentStoragePort,
+                properties,
+                claimDocumentMapper,
+                currentUserProvider,
+                writeTransactionOperations,
+                readTransactionOperations,
+                createDefaultCircuitBreakerRegistry(),
+                BulkheadRegistry.ofDefaults(),
+                new SimpleMeterRegistry()
+        );
+    }
+
+    public ClaimDocumentService(
+            ClaimRepository claimRepository,
+            ClaimDocumentRepository claimDocumentRepository,
+            UserAccountRepository userAccountRepository,
+            DocumentStoragePort documentStoragePort,
+            DocumentStorageProperties properties,
+            ClaimDocumentMapper claimDocumentMapper,
+            CurrentUserProvider currentUserProvider,
+            TransactionOperations writeTransactionOperations,
+            TransactionOperations readTransactionOperations,
+            CircuitBreakerRegistry circuitBreakerRegistry,
+            BulkheadRegistry bulkheadRegistry,
+            MeterRegistry meterRegistry
+    ) {
         this.claimRepository = Objects.requireNonNull(claimRepository);
         this.claimDocumentRepository = Objects.requireNonNull(claimDocumentRepository);
         this.userAccountRepository = Objects.requireNonNull(userAccountRepository);
@@ -141,6 +197,15 @@ public class ClaimDocumentService {
         this.currentUserProvider = Objects.requireNonNull(currentUserProvider);
         this.writeTransactionOperations = Objects.requireNonNull(writeTransactionOperations);
         this.readTransactionOperations = Objects.requireNonNull(readTransactionOperations);
+        CircuitBreakerRegistry cbRegistry = Objects.requireNonNull(circuitBreakerRegistry);
+        BulkheadRegistry bhRegistry = Objects.requireNonNull(bulkheadRegistry);
+        MeterRegistry registry = Objects.requireNonNull(meterRegistry);
+
+        this.storageCircuitBreaker = cbRegistry.circuitBreaker(RESILIENCE_INSTANCE);
+        this.storageBulkhead = bhRegistry.bulkhead(RESILIENCE_INSTANCE);
+        this.storageFallbackCounter = Counter.builder("claims.documents.storage.fallback")
+                .description("Number of document storage fallback or circuit/bulkhead rejections")
+                .register(registry);
     }
 
     public ClaimDocumentDto uploadDocument(UUID claimId, MultipartFile file) {
@@ -164,13 +229,16 @@ public class ClaimDocumentService {
             requireUploader(currentUser.id());
         });
 
-        // External storage I/O stays outside any database transaction
-        StoredDocumentObject stored = documentStoragePort.store(
-                claimId,
-                UUID.randomUUID(),
-                safeFileName,
-                resolvedContentType,
-                content
+        // External storage I/O stays outside DB transactions and runs inside Bulkhead + CircuitBreaker
+        StoredDocumentObject stored = executeStorageCall(
+                "upload",
+                () -> documentStoragePort.store(
+                        claimId,
+                        UUID.randomUUID(),
+                        safeFileName,
+                        resolvedContentType,
+                        content
+                )
         );
 
         try {
@@ -218,9 +286,55 @@ public class ClaimDocumentService {
             return claimDocumentMapper.toDto(document);
         }));
 
-        // External storage download runs outside DB transaction so no Hikari connection is held
-        byte[] content = documentStoragePort.load(metadata.storageUri());
+        // External storage download runs outside DB transactions inside Bulkhead + CircuitBreaker
+        byte[] content = executeStorageCall("download", () -> documentStoragePort.load(metadata.storageUri()));
         return new ClaimDocumentDownload(metadata, content);
+    }
+
+    private <T> T executeStorageCall(String operation, Supplier<T> action) {
+        Supplier<T> decorated = Bulkhead.decorateSupplier(
+                storageBulkhead,
+                CircuitBreaker.decorateSupplier(storageCircuitBreaker, action)
+        );
+        try {
+            return decorated.get();
+        } catch (ResourceNotFoundException | BusinessValidationException | UnauthorizedException expectedError) {
+            throw expectedError;
+        } catch (CallNotPermittedException ex) {
+            storageFallbackCounter.increment();
+            log.warn("[Storage Fallback] CircuitBreaker '{}' is OPEN during {}",
+                    storageCircuitBreaker.getName(), operation);
+            throw new ServiceUnavailableException(
+                    "Document storage service is temporarily unavailable; please retry shortly",
+                    ex
+            );
+        } catch (BulkheadFullException ex) {
+            storageFallbackCounter.increment();
+            log.warn("[Storage Fallback] Bulkhead '{}' is FULL during {}",
+                    storageBulkhead.getName(), operation);
+            throw new ServiceUnavailableException(
+                    "Document storage capacity limit reached; please retry shortly",
+                    ex
+            );
+        } catch (RuntimeException ex) {
+            storageFallbackCounter.increment();
+            log.error("[Storage Fallback] Storage {} failed; returning 503 Service Unavailable", operation, ex);
+            throw new ServiceUnavailableException(
+                    "Document storage service failed during " + operation + "; please retry shortly",
+                    ex
+            );
+        }
+    }
+
+    private static CircuitBreakerRegistry createDefaultCircuitBreakerRegistry() {
+        CircuitBreakerConfig config = CircuitBreakerConfig.custom()
+                .ignoreExceptions(
+                        ResourceNotFoundException.class,
+                        BusinessValidationException.class,
+                        UnauthorizedException.class
+                )
+                .build();
+        return CircuitBreakerRegistry.of(config);
     }
 
     private Claim requireOwnedClaim(UUID claimId, UUID ownerUserId) {

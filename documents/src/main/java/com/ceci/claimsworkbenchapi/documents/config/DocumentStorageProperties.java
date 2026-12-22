@@ -14,7 +14,9 @@ public record DocumentStorageProperties(
         String gcsPrefix,
         @Min(1) long maxFileSizeBytes,
         String gcsApiBaseUrl,
-        String gcsAccessToken
+        String gcsAccessToken,
+        @Min(100) long gcsConnectTimeoutMs,
+        @Min(100) long gcsReadTimeoutMs
 ) {
 
     public enum StorageMode {
@@ -36,6 +38,22 @@ public record DocumentStorageProperties(
                 ? "https://storage.googleapis.com"
                 : gcsApiBaseUrl.trim().replaceAll("/+$", "");
         gcsAccessToken = gcsAccessToken == null ? "" : gcsAccessToken.trim();
+        gcsConnectTimeoutMs = gcsConnectTimeoutMs <= 0 ? 3_000L : gcsConnectTimeoutMs;
+        gcsReadTimeoutMs = gcsReadTimeoutMs <= 0 ? 15_000L : gcsReadTimeoutMs;
+    }
+
+    public static DocumentStorageProperties localDefaults(String localRootDir, long maxFileSizeBytes) {
+        return new DocumentStorageProperties(
+                StorageMode.LOCAL,
+                localRootDir,
+                "protectyou-claims-documents",
+                "claims",
+                maxFileSizeBytes,
+                null,
+                null,
+                3_000L,
+                15_000L
+        );
     }
 
     private static String normalizePrefix(String rawPrefix) {

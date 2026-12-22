@@ -8,9 +8,12 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.UUID;
 
 @Slf4j
@@ -23,12 +26,24 @@ public class GcsDocumentStorageAdapter implements DocumentStoragePort {
 
     @Autowired
     public GcsDocumentStorageAdapter(DocumentStorageProperties properties) {
-        this(properties, RestClient.builder().baseUrl(properties.gcsApiBaseUrl()).build());
+        this(properties, createRestClient(properties));
     }
 
     GcsDocumentStorageAdapter(DocumentStorageProperties properties, RestClient restClient) {
         this.properties = properties;
         this.restClient = restClient;
+    }
+
+    static RestClient createRestClient(DocumentStorageProperties properties) {
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(properties.gcsConnectTimeoutMs()))
+                .build();
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(Duration.ofMillis(properties.gcsReadTimeoutMs()));
+        return RestClient.builder()
+                .baseUrl(properties.gcsApiBaseUrl())
+                .requestFactory(requestFactory)
+                .build();
     }
 
     @Override

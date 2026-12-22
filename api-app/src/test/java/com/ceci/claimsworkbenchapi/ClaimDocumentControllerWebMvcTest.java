@@ -18,6 +18,7 @@ import com.ceci.claimsworkbenchapi.documents.repository.ClaimDocumentRepository;
 import com.ceci.claimsworkbenchapi.documents.service.ClaimDocumentService;
 import com.ceci.claimsworkbenchapi.documents.service.DocumentStoragePort;
 import com.ceci.claimsworkbenchapi.documents.service.LocalDocumentStorageAdapter;
+import com.ceci.claimsworkbenchapi.documents.service.StoredDocumentObject;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
@@ -230,6 +232,27 @@ class ClaimDocumentControllerWebMvcTest {
                 .andExpect(jsonPath("$.code", is("BUSINESS_VALIDATION_ERROR")));
     }
 
+    @Test
+    void returns503ServiceUnavailableWhenStorageFails() throws Exception {
+        MockMultipartFile validFile = new MockMultipartFile(
+                "file",
+                "estimate.pdf",
+                MediaType.APPLICATION_PDF_VALUE,
+                "estimate-pdf".getBytes(StandardCharsets.UTF_8)
+        );
+        store.failStorage.set(true);
+        try {
+            mockMvc.perform(multipart("/api/claims/{claimId}/documents", contributorClaimId)
+                            .file(validFile)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.status", is(503)))
+                    .andExpect(jsonPath("$.code", is("SERVICE_UNAVAILABLE")));
+        } finally {
+            store.failStorage.set(false);
+        }
+    }
+
     @TestConfiguration
     static class StubConfig {
 
@@ -247,13 +270,43 @@ class ClaimDocumentControllerWebMvcTest {
                     "claims",
                     10_485_760L,
                     null,
-                    null
+                    null,
+                    1_000L,
+                    2_000L
             );
         }
 
         @Bean
-        DocumentStoragePort documentStoragePort(DocumentStorageProperties properties) {
-            return new LocalDocumentStorageAdapter(properties);
+        DocumentStoragePort documentStoragePort(DocumentStorageProperties properties, InMemoryStore store) {
+            LocalDocumentStorageAdapter delegate = new LocalDocumentStorageAdapter(properties);
+            return new DocumentStoragePort() {
+                @Override
+                public StoredDocumentObject store(
+                        UUID claimId,
+                        UUID objectId,
+                        String sanitizedFileName,
+                        String contentType,
+                        byte[] content
+                ) {
+                    if (store.failStorage.get()) {
+                        throw new IllegalStateException("Simulated storage outage");
+                    }
+                    return delegate.store(claimId, objectId, sanitizedFileName, contentType, content);
+                }
+
+                @Override
+                public byte[] load(String storageUri) {
+                    if (store.failStorage.get()) {
+                        throw new IllegalStateException("Simulated storage outage");
+                    }
+                    return delegate.load(storageUri);
+                }
+
+                @Override
+                public void delete(String storageUri) {
+                    delegate.delete(storageUri);
+                }
+            };
         }
 
         @Bean
@@ -367,11 +420,13 @@ class ClaimDocumentControllerWebMvcTest {
         final Map<UUID, UserAccount> users = new ConcurrentHashMap<>();
         final Map<UUID, Claim> claims = new ConcurrentHashMap<>();
         final Map<UUID, ClaimDocument> documents = new ConcurrentHashMap<>();
+        final AtomicBoolean failStorage = new AtomicBoolean(false);
 
         void reset() {
             users.clear();
             claims.clear();
             documents.clear();
+            failStorage.set(false);
             users.put(ADMIN_ID, UserAccount.builder()
                     .id(ADMIN_ID)
                     .name("Aarav Mehta")

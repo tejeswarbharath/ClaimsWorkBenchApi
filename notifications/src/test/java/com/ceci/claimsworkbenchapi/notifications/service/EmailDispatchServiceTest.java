@@ -4,16 +4,30 @@ import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent.DocumentReference;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationType;
+import io.github.resilience4j.bulkhead.BulkheadConfig;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.springframework.mail.MailSendException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -192,6 +206,125 @@ class EmailDispatchServiceTest {
         ))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Recipient email is missing");
+    }
+
+    @Test
+    void tripsEmailCircuitBreakerOpenAndSignalsRetryWithoutCallingSmtp() {
+        AtomicInteger sendAttempts = new AtomicInteger(0);
+        JavaMailSender failingSender = (JavaMailSender) Proxy.newProxyInstance(
+                JavaMailSender.class.getClassLoader(),
+                new Class<?>[]{JavaMailSender.class},
+                (proxy, method, args) -> {
+                    if ("send".equals(method.getName())) {
+                        sendAttempts.incrementAndGet();
+                        throw new MailSendException("SMTP server unreachable");
+                    }
+                    throw new UnsupportedOperationException("Unexpected call: " + method.getName());
+                }
+        );
+
+        CircuitBreakerRegistry cbRegistry = CircuitBreakerRegistry.of(
+                CircuitBreakerConfig.custom()
+                        .slidingWindowSize(3)
+                        .minimumNumberOfCalls(3)
+                        .failureRateThreshold(50.0f)
+                        .waitDurationInOpenState(Duration.ofSeconds(30))
+                        .build()
+        );
+        SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+
+        EmailDispatchService resilientService = new EmailDispatchService(
+                properties(true),
+                failingSender,
+                cbRegistry,
+                BulkheadRegistry.ofDefaults(),
+                metrics
+        );
+        ClaimNotificationEvent event = baseEvent(ClaimNotificationType.CUSTOMER_CLAIM_COMPLETED).build();
+
+        // 3 SMTP failures propagate retryable MailSendException and trip the circuit breaker open
+        for (int i = 0; i < 3; i++) {
+            assertThatThrownBy(() -> resilientService.dispatch(event))
+                    .isInstanceOf(MailSendException.class);
+        }
+        assertThat(sendAttempts.get()).isEqualTo(3);
+        CircuitBreaker cb = cbRegistry.circuitBreaker(EmailDispatchService.RESILIENCE_INSTANCE);
+        assertThat(cb.getState()).isEqualTo(CircuitBreaker.State.OPEN);
+
+        // 4th attempt short-circuits immediately with EmailDispatchTransientException(CIRCUIT_OPEN)
+        assertThatThrownBy(() -> resilientService.dispatch(event))
+                .isInstanceOf(EmailDispatchTransientException.class)
+                .satisfies(ex -> {
+                    EmailDispatchTransientException transientEx = (EmailDispatchTransientException) ex;
+                    assertThat(transientEx.getReason())
+                            .isEqualTo(EmailDispatchTransientException.FailureReason.CIRCUIT_OPEN);
+                    assertThat(transientEx.getClaimId()).isEqualTo(CLAIM_ID);
+                });
+        assertThat(sendAttempts.get()).isEqualTo(3);
+        assertThat(metrics.get("claims.notifications.email.fallback").counter().count()).isEqualTo(4.0d);
+    }
+
+    @Test
+    void enforcesEmailBulkheadConcurrencyLimitAndSignalsStructuredRetry() throws Exception {
+        CountDownLatch inFlightStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        List<SimpleMailMessage> sent = new ArrayList<>();
+
+        JavaMailSender slowSender = (JavaMailSender) Proxy.newProxyInstance(
+                JavaMailSender.class.getClassLoader(),
+                new Class<?>[]{JavaMailSender.class},
+                (proxy, method, args) -> {
+                    if ("send".equals(method.getName()) && args != null && args[0] instanceof SimpleMailMessage simple) {
+                        inFlightStarted.countDown();
+                        try {
+                            assertThat(releaseFirst.await(5, TimeUnit.SECONDS)).isTrue();
+                        } catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                        }
+                        synchronized (sent) {
+                            sent.add(simple);
+                        }
+                        return null;
+                    }
+                    throw new UnsupportedOperationException("Unexpected call: " + method.getName());
+                }
+        );
+
+        BulkheadRegistry bulkheadRegistry = BulkheadRegistry.of(
+                BulkheadConfig.custom()
+                        .maxConcurrentCalls(1)
+                        .maxWaitDuration(Duration.ZERO)
+                        .build()
+        );
+        SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+
+        EmailDispatchService boundedService = new EmailDispatchService(
+                properties(true),
+                slowSender,
+                CircuitBreakerRegistry.ofDefaults(),
+                bulkheadRegistry,
+                metrics
+        );
+        ClaimNotificationEvent event = baseEvent(ClaimNotificationType.DIRECTOR_REVIEW_REQUESTED).build();
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<ComposedEmail> first = pool.submit(() -> boundedService.dispatch(event));
+            assertThat(inFlightStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            assertThatThrownBy(() -> boundedService.dispatch(event))
+                    .isInstanceOf(EmailDispatchTransientException.class)
+                    .satisfies(ex -> assertThat(((EmailDispatchTransientException) ex).getReason())
+                            .isEqualTo(EmailDispatchTransientException.FailureReason.BULKHEAD_FULL));
+            assertThat(metrics.get("claims.notifications.email.fallback").counter().count()).isEqualTo(1.0d);
+
+            releaseFirst.countDown();
+            assertThat(first.get(5, TimeUnit.SECONDS).to()).isEqualTo("director@protectyou.example");
+            assertThat(sent).hasSize(1);
+        } finally {
+            releaseFirst.countDown();
+            pool.shutdownNow();
+        }
     }
 
     private static NotificationProperties properties(boolean mailEnabled) {

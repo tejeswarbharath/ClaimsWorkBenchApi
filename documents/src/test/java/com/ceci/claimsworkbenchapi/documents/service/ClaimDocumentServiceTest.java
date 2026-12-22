@@ -10,12 +10,22 @@ import com.ceci.claimsworkbenchapi.claims.entity.ClaimStatus;
 import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
+import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
+import com.ceci.claimsworkbenchapi.common.exception.UnauthorizedException;
 import com.ceci.claimsworkbenchapi.documents.config.DocumentStorageProperties;
 import com.ceci.claimsworkbenchapi.documents.dto.ClaimDocumentDownload;
 import com.ceci.claimsworkbenchapi.documents.dto.ClaimDocumentDto;
 import com.ceci.claimsworkbenchapi.documents.entity.ClaimDocument;
 import com.ceci.claimsworkbenchapi.documents.mapper.ClaimDocumentMapper;
 import com.ceci.claimsworkbenchapi.documents.repository.ClaimDocumentRepository;
+import io.github.resilience4j.bulkhead.BulkheadConfig;
+import io.github.resilience4j.bulkhead.BulkheadFullException;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +37,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -36,7 +47,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
@@ -73,14 +90,9 @@ class ClaimDocumentServiceTest {
                 .build();
         docStore = new LinkedHashMap<>();
 
-        DocumentStorageProperties props = new DocumentStorageProperties(
-                DocumentStorageProperties.StorageMode.LOCAL,
+        DocumentStorageProperties props = DocumentStorageProperties.localDefaults(
                 tempDir.toString(),
-                "protectyou-claims-documents",
-                "claims",
-                1024L,
-                null,
-                null
+                1024L
         );
 
         service = new ClaimDocumentService(
@@ -187,14 +199,9 @@ class ClaimDocumentServiceTest {
         AtomicBoolean failSave = new AtomicBoolean(false);
         List<String> deletedUris = new ArrayList<>();
 
-        DocumentStorageProperties props = new DocumentStorageProperties(
-                DocumentStorageProperties.StorageMode.LOCAL,
+        DocumentStorageProperties props = DocumentStorageProperties.localDefaults(
                 tempDir.toString(),
-                "protectyou-claims-documents",
-                "claims",
-                1024L,
-                null,
-                null
+                1024L
         );
 
         TransactionOperations readTx = new TransactionOperations() {
@@ -313,6 +320,207 @@ class ClaimDocumentServiceTest {
         assertThatThrownBy(() -> decoupledService.uploadDocument(ownedClaim.getId(), file))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(deletedUris).hasSize(1);
+    }
+
+    @Test
+    void tripsStorageCircuitBreakerOpenAndReturns503WhileIgnoring404() {
+        AtomicInteger storeAttempts = new AtomicInteger(0);
+        AtomicInteger loadAttempts = new AtomicInteger(0);
+        UserAccount owner = ownedClaim.getOwnerUser();
+        DocumentStorageProperties props = DocumentStorageProperties.localDefaults(tempDir.toString(), 1024L);
+
+        DocumentStoragePort failingStorage = new DocumentStoragePort() {
+            @Override
+            public StoredDocumentObject store(
+                    UUID claimId,
+                    UUID objectId,
+                    String sanitizedFileName,
+                    String contentType,
+                    byte[] content
+            ) {
+                storeAttempts.incrementAndGet();
+                throw new IllegalStateException("GCS backend timeout");
+            }
+
+            @Override
+            public byte[] load(String storageUri) {
+                loadAttempts.incrementAndGet();
+                throw new ResourceNotFoundException("Object missing");
+            }
+
+            @Override
+            public void delete(String storageUri) {
+            }
+        };
+
+        ClaimDocument missingDoc = ClaimDocument.builder()
+                .id(UUID.randomUUID())
+                .claim(ownedClaim)
+                .fileName("missing.pdf")
+                .contentType("application/pdf")
+                .sizeBytes(10L)
+                .storageUri("gs://protectyou-claims-documents/claims/missing.pdf")
+                .consoleUrl("https://console.cloud.google.com/storage/browser/_details/protectyou-claims-documents/claims/missing.pdf")
+                .uploadedByUser(owner)
+                .uploadedAt(Instant.now())
+                .build();
+        docStore.put(missingDoc.getId(), missingDoc);
+
+        CircuitBreakerRegistry cbRegistry = CircuitBreakerRegistry.of(
+                CircuitBreakerConfig.custom()
+                        .slidingWindowSize(3)
+                        .minimumNumberOfCalls(3)
+                        .failureRateThreshold(50.0f)
+                        .waitDurationInOpenState(Duration.ofSeconds(30))
+                        .ignoreExceptions(
+                                ResourceNotFoundException.class,
+                                BusinessValidationException.class,
+                                UnauthorizedException.class
+                        )
+                        .build()
+        );
+        SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+
+        ClaimDocumentService resilientService = new ClaimDocumentService(
+                stubClaimRepo(Map.of(ownedClaim.getId(), ownedClaim)),
+                stubDocumentRepo(),
+                stubUserRepo(Map.of(OWNER_ID, owner)),
+                failingStorage,
+                props,
+                new ClaimDocumentMapper(),
+                new CurrentUserProvider(),
+                TransactionOperations.withoutTransaction(),
+                TransactionOperations.withoutTransaction(),
+                cbRegistry,
+                BulkheadRegistry.ofDefaults(),
+                metrics
+        );
+
+        // Ignored 404 misses must preserve 404 and never trip the circuit breaker
+        for (int i = 0; i < 4; i++) {
+            assertThatThrownBy(() -> resilientService.downloadDocument(ownedClaim.getId(), missingDoc.getId()))
+                    .isInstanceOf(ResourceNotFoundException.class);
+        }
+        assertThat(loadAttempts.get()).isEqualTo(4);
+        CircuitBreaker cb = cbRegistry.circuitBreaker(ClaimDocumentService.RESILIENCE_INSTANCE);
+        assertThat(cb.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "claim.pdf",
+                "application/pdf",
+                "bytes".getBytes(StandardCharsets.UTF_8)
+        );
+
+        // 3 consecutive storage failures trip the circuit open, converting to 503 ServiceUnavailableException
+        for (int i = 0; i < 3; i++) {
+            assertThatThrownBy(() -> resilientService.uploadDocument(ownedClaim.getId(), file))
+                    .isInstanceOf(ServiceUnavailableException.class);
+        }
+        assertThat(storeAttempts.get()).isEqualTo(3);
+        assertThat(cb.getState()).isEqualTo(CircuitBreaker.State.OPEN);
+
+        // 4th attempt short-circuits without touching DocumentStoragePort
+        assertThatThrownBy(() -> resilientService.uploadDocument(ownedClaim.getId(), file))
+                .isInstanceOf(ServiceUnavailableException.class)
+                .hasMessageContaining("temporarily unavailable")
+                .hasCauseInstanceOf(CallNotPermittedException.class);
+        assertThat(storeAttempts.get()).isEqualTo(3);
+        assertThat(metrics.get("claims.documents.storage.fallback").counter().count()).isEqualTo(4.0d);
+    }
+
+    @Test
+    void enforcesStorageBulkheadConcurrencyLimitReturning503InsteadOfHanging() throws Exception {
+        UserAccount owner = ownedClaim.getOwnerUser();
+        DocumentStorageProperties props = DocumentStorageProperties.localDefaults(tempDir.toString(), 1024L);
+        CountDownLatch inFlightStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        LocalDocumentStorageAdapter localAdapter = new LocalDocumentStorageAdapter(props);
+
+        DocumentStoragePort slowStorage = new DocumentStoragePort() {
+            @Override
+            public StoredDocumentObject store(
+                    UUID claimId,
+                    UUID objectId,
+                    String sanitizedFileName,
+                    String contentType,
+                    byte[] content
+            ) {
+                inFlightStarted.countDown();
+                try {
+                    assertThat(releaseFirst.await(5, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+                return localAdapter.store(claimId, objectId, sanitizedFileName, contentType, content);
+            }
+
+            @Override
+            public byte[] load(String storageUri) {
+                return localAdapter.load(storageUri);
+            }
+
+            @Override
+            public void delete(String storageUri) {
+                localAdapter.delete(storageUri);
+            }
+        };
+
+        BulkheadRegistry bulkheadRegistry = BulkheadRegistry.of(
+                BulkheadConfig.custom()
+                        .maxConcurrentCalls(1)
+                        .maxWaitDuration(Duration.ZERO)
+                        .build()
+        );
+        SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+
+        ClaimDocumentService boundedService = new ClaimDocumentService(
+                stubClaimRepo(Map.of(ownedClaim.getId(), ownedClaim)),
+                stubDocumentRepo(),
+                stubUserRepo(Map.of(OWNER_ID, owner)),
+                slowStorage,
+                props,
+                new ClaimDocumentMapper(),
+                new CurrentUserProvider(),
+                TransactionOperations.withoutTransaction(),
+                TransactionOperations.withoutTransaction(),
+                CircuitBreakerRegistry.ofDefaults(),
+                bulkheadRegistry,
+                metrics
+        );
+
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "claim.pdf",
+                "application/pdf",
+                "bytes".getBytes(StandardCharsets.UTF_8)
+        );
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<ClaimDocumentDto> firstCall = pool.submit(() -> {
+                authenticateAs(OWNER_ID, "Maya Lin", "contributor@protectyou.insure", UserRole.CONTRIBUTOR);
+                try {
+                    return boundedService.uploadDocument(ownedClaim.getId(), file);
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+            });
+
+            assertThat(inFlightStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            assertThatThrownBy(() -> boundedService.uploadDocument(ownedClaim.getId(), file))
+                    .isInstanceOf(ServiceUnavailableException.class)
+                    .hasMessageContaining("capacity limit reached")
+                    .hasCauseInstanceOf(BulkheadFullException.class);
+
+            assertThat(metrics.get("claims.documents.storage.fallback").counter().count()).isEqualTo(1.0d);
+            releaseFirst.countDown();
+            assertThat(firstCall.get(5, TimeUnit.SECONDS).fileName()).isEqualTo("claim.pdf");
+        } finally {
+            releaseFirst.countDown();
+            pool.shutdownNow();
+        }
     }
 
     private static void authenticateAs(UUID id, String name, String email, UserRole role) {

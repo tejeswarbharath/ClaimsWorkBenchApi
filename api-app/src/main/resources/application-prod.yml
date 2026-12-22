@@ -64,6 +64,8 @@ app:
       max-file-size-bytes: ${DOCUMENT_MAX_FILE_SIZE_BYTES:10485760}
       gcs-api-base-url: ${DOCUMENT_GCS_API_BASE_URL:https://storage.googleapis.com}
       gcs-access-token: ${DOCUMENT_GCS_ACCESS_TOKEN:}
+      gcs-connect-timeout-ms: ${DOCUMENT_GCS_CONNECT_TIMEOUT_MS:3000}
+      gcs-read-timeout-ms: ${DOCUMENT_GCS_READ_TIMEOUT_MS:15000}
   notifications:
     kafka:
       enabled: ${NOTIFICATIONS_KAFKA_ENABLED:false}
@@ -90,3 +92,19 @@ app:
     app-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:4200}
     finance-recipient-email: ${FINANCE_NOTIFICATION_EMAIL:finance@protectyou-insurance.local}
     finance-recipient-name: ${FINANCE_NOTIFICATION_NAME:ProtectYou Finance Team}
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      documentStorage:
+        wait-duration-in-open-state: 20s
+      emailDispatch:
+        wait-duration-in-open-state: 30s
+  bulkhead:
+    instances:
+      documentStorage:
+        max-concurrent-calls: ${RESILIENCE_DOCUMENT_BULKHEAD_MAX_CALLS:24}
+        max-wait-duration: ${RESILIENCE_DOCUMENT_BULKHEAD_MAX_WAIT_MS:50ms}
+      emailDispatch:
+        max-concurrent-calls: ${RESILIENCE_EMAIL_BULKHEAD_MAX_CALLS:12}
+        max-wait-duration: ${RESILIENCE_EMAIL_BULKHEAD_MAX_WAIT_MS:50ms}

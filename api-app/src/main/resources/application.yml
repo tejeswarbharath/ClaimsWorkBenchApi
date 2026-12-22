@@ -67,6 +67,9 @@ spring:
       mail:
         smtp:
           auth: false
+          connectiontimeout: ${MAIL_SMTP_CONNECTION_TIMEOUT_MS:5000}
+          timeout: ${MAIL_SMTP_READ_TIMEOUT_MS:5000}
+          writetimeout: ${MAIL_SMTP_WRITE_TIMEOUT_MS:5000}
           starttls:
             enable: false
 
@@ -104,6 +107,8 @@ app:
       max-file-size-bytes: ${DOCUMENT_MAX_FILE_SIZE_BYTES:10485760}
       gcs-api-base-url: ${DOCUMENT_GCS_API_BASE_URL:https://storage.googleapis.com}
       gcs-access-token: ${DOCUMENT_GCS_ACCESS_TOKEN:}
+      gcs-connect-timeout-ms: ${DOCUMENT_GCS_CONNECT_TIMEOUT_MS:3000}
+      gcs-read-timeout-ms: ${DOCUMENT_GCS_READ_TIMEOUT_MS:15000}
   notifications:
     kafka:
       enabled: ${NOTIFICATIONS_KAFKA_ENABLED:false}
@@ -130,3 +135,35 @@ app:
     app-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:4200}
     finance-recipient-email: ${FINANCE_NOTIFICATION_EMAIL:finance@protectyou-insurance.local}
     finance-recipient-name: ${FINANCE_NOTIFICATION_NAME:ProtectYou Finance Team}
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      documentStorage:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 15s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        ignore-exceptions:
+          - com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException
+          - com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException
+          - com.ceci.claimsworkbenchapi.common.exception.UnauthorizedException
+      emailDispatch:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 20s
+        permitted-number-of-calls-in-half-open-state: 2
+        automatic-transition-from-open-to-half-open-enabled: true
+  bulkhead:
+    instances:
+      documentStorage:
+        max-concurrent-calls: ${RESILIENCE_DOCUMENT_BULKHEAD_MAX_CALLS:16}
+        max-wait-duration: ${RESILIENCE_DOCUMENT_BULKHEAD_MAX_WAIT_MS:50ms}
+      emailDispatch:
+        max-concurrent-calls: ${RESILIENCE_EMAIL_BULKHEAD_MAX_CALLS:10}
+        max-wait-duration: ${RESILIENCE_EMAIL_BULKHEAD_MAX_WAIT_MS:50ms}

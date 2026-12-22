@@ -78,14 +78,9 @@ class ClaimDocumentControllerTest {
                 .build();
         docStore = new LinkedHashMap<>();
 
-        DocumentStorageProperties props = new DocumentStorageProperties(
-                DocumentStorageProperties.StorageMode.LOCAL,
+        DocumentStorageProperties props = DocumentStorageProperties.localDefaults(
                 tempDir.toString(),
-                "protectyou-claims-documents",
-                "claims",
-                10_485_760L,
-                null,
-                null
+                10_485_760L
         );
 
         ClaimDocumentService service = new ClaimDocumentService(

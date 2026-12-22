@@ -3,6 +3,15 @@ package com.ceci.claimsworkbenchapi.notifications.service;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent.DocumentReference;
+import io.github.resilience4j.bulkhead.Bulkhead;
+import io.github.resilience4j.bulkhead.BulkheadFullException;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,25 +22,71 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 @Slf4j
 @Service
 public class EmailDispatchService {
 
+    public static final String RESILIENCE_INSTANCE = "emailDispatch";
+
     private final NotificationProperties properties;
     private final JavaMailSender mailSender;
+    private final CircuitBreaker emailCircuitBreaker;
+    private final Bulkhead emailBulkhead;
+    private final Counter fallbackCounter;
 
     @Autowired
     public EmailDispatchService(
             NotificationProperties properties,
-            ObjectProvider<JavaMailSender> mailSenderProvider
+            ObjectProvider<JavaMailSender> mailSenderProvider,
+            ObjectProvider<CircuitBreakerRegistry> circuitBreakerRegistryProvider,
+            ObjectProvider<BulkheadRegistry> bulkheadRegistryProvider,
+            ObjectProvider<MeterRegistry> meterRegistryProvider
     ) {
-        this(properties, mailSenderProvider.getIfAvailable());
+        this(
+                properties,
+                mailSenderProvider.getIfAvailable(),
+                circuitBreakerRegistryProvider.getIfAvailable(CircuitBreakerRegistry::ofDefaults),
+                bulkheadRegistryProvider.getIfAvailable(BulkheadRegistry::ofDefaults),
+                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new)
+        );
     }
 
     public EmailDispatchService(NotificationProperties properties, JavaMailSender mailSender) {
+        this(
+                properties,
+                mailSender,
+                CircuitBreakerRegistry.ofDefaults(),
+                BulkheadRegistry.ofDefaults(),
+                new SimpleMeterRegistry()
+        );
+    }
+
+    public EmailDispatchService(
+            NotificationProperties properties,
+            JavaMailSender mailSender,
+            CircuitBreakerRegistry circuitBreakerRegistry,
+            BulkheadRegistry bulkheadRegistry,
+            MeterRegistry meterRegistry
+    ) {
         this.properties = Objects.requireNonNull(properties, "NotificationProperties must not be null");
         this.mailSender = mailSender;
+        CircuitBreakerRegistry cbRegistry = Objects.requireNonNull(
+                circuitBreakerRegistry,
+                "CircuitBreakerRegistry must not be null"
+        );
+        BulkheadRegistry bhRegistry = Objects.requireNonNull(
+                bulkheadRegistry,
+                "BulkheadRegistry must not be null"
+        );
+        MeterRegistry registry = Objects.requireNonNull(meterRegistry, "MeterRegistry must not be null");
+
+        this.emailCircuitBreaker = cbRegistry.circuitBreaker(RESILIENCE_INSTANCE);
+        this.emailBulkhead = bhRegistry.bulkhead(RESILIENCE_INSTANCE);
+        this.fallbackCounter = Counter.builder("claims.notifications.email.fallback")
+                .description("Number of email dispatch fallback or transient failure activations")
+                .register(registry);
     }
 
     public ComposedEmail dispatch(ClaimNotificationEvent event) {
@@ -46,7 +101,7 @@ public class EmailDispatchService {
                 throw new IllegalStateException("Mail dispatch is enabled, but no JavaMailSender bean is configured");
             }
             SimpleMailMessage message = toSimpleMailMessage(composed);
-            mailSender.send(message);
+            sendWithResilience(event, composed, message);
             log.info("Dispatched {} email for claim {} to={} cc={}",
                     composed.type(), event.claimId(), composed.to(), composed.cc());
         } else {
@@ -55,6 +110,50 @@ public class EmailDispatchService {
         }
 
         return composed;
+    }
+
+    private void sendWithResilience(
+            ClaimNotificationEvent event,
+            ComposedEmail composed,
+            SimpleMailMessage message
+    ) {
+        Supplier<Void> protectedCall = Bulkhead.decorateSupplier(
+                emailBulkhead,
+                CircuitBreaker.decorateSupplier(emailCircuitBreaker, () -> {
+                    mailSender.send(message);
+                    return null;
+                })
+        );
+        try {
+            protectedCall.get();
+        } catch (CallNotPermittedException ex) {
+            fallbackCounter.increment();
+            log.warn("[Email Fallback] CircuitBreaker '{}' is OPEN for type={} claimId={}",
+                    emailCircuitBreaker.getName(), composed.type(), event.claimId());
+            throw new EmailDispatchTransientException(
+                    event.claimId(),
+                    composed.type(),
+                    EmailDispatchTransientException.FailureReason.CIRCUIT_OPEN,
+                    "Email dispatch circuit breaker is open; deferring to retry pipeline",
+                    ex
+            );
+        } catch (BulkheadFullException ex) {
+            fallbackCounter.increment();
+            log.warn("[Email Fallback] Bulkhead '{}' is FULL for type={} claimId={}",
+                    emailBulkhead.getName(), composed.type(), event.claimId());
+            throw new EmailDispatchTransientException(
+                    event.claimId(),
+                    composed.type(),
+                    EmailDispatchTransientException.FailureReason.BULKHEAD_FULL,
+                    "Email dispatch concurrency limit reached; deferring to retry pipeline",
+                    ex
+            );
+        } catch (RuntimeException ex) {
+            fallbackCounter.increment();
+            log.warn("[Email Fallback] SMTP send failed for type={} claimId={}; propagating retry signal",
+                    composed.type(), event.claimId(), ex);
+            throw ex;
+        }
     }
 
     public ComposedEmail composeEmail(ClaimNotificationEvent event) {

@@ -58,6 +58,8 @@ app:
       gcs-bucket: protectyou-claims-documents-test
       gcs-prefix: claims
       max-file-size-bytes: 10485760
+      gcs-connect-timeout-ms: 1000
+      gcs-read-timeout-ms: 2000
   notifications:
     kafka:
       enabled: false
@@ -77,3 +79,23 @@ app:
     app-base-url: http://localhost:4200
     finance-recipient-email: finance@protectyou-insurance.local
     finance-recipient-name: ProtectYou Finance Team
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      documentStorage:
+        sliding-window-size: 6
+        minimum-number-of-calls: 3
+        wait-duration-in-open-state: 1s
+      emailDispatch:
+        sliding-window-size: 6
+        minimum-number-of-calls: 3
+        wait-duration-in-open-state: 1s
+  bulkhead:
+    instances:
+      documentStorage:
+        max-concurrent-calls: 4
+        max-wait-duration: 10ms
+      emailDispatch:
+        max-concurrent-calls: 4
+        max-wait-duration: 10ms

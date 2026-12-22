@@ -21,14 +21,9 @@ class LocalDocumentStorageAdapterTest {
 
     @Test
     void shouldStoreAndLoadDocumentLocallyPreservingGcsMetadataFormat() {
-        DocumentStorageProperties props = new DocumentStorageProperties(
-                DocumentStorageProperties.StorageMode.LOCAL,
+        DocumentStorageProperties props = DocumentStorageProperties.localDefaults(
                 tempDir.toString(),
-                "protectyou-claims-documents",
-                "claims",
-                10_485_760L,
-                null,
-                null
+                10_485_760L
         );
         LocalDocumentStorageAdapter adapter = new LocalDocumentStorageAdapter(props);
 
@@ -59,14 +54,9 @@ class LocalDocumentStorageAdapterTest {
 
     @Test
     void shouldRejectUnsafeStorageUriAndMissingBinary() {
-        DocumentStorageProperties props = new DocumentStorageProperties(
-                DocumentStorageProperties.StorageMode.LOCAL,
+        DocumentStorageProperties props = DocumentStorageProperties.localDefaults(
                 tempDir.toString(),
-                "protectyou-claims-documents",
-                "claims",
-                10_485_760L,
-                null,
-                null
+                10_485_760L
         );
         LocalDocumentStorageAdapter adapter = new LocalDocumentStorageAdapter(props);
 

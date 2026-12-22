@@ -1,0 +1,278 @@
+package com.ceci.claimsworkbenchapi.documents.service;
+
+import com.ceci.claimsworkbenchapi.auth.dto.AuthenticatedUser;
+import com.ceci.claimsworkbenchapi.auth.entity.UserAccount;
+import com.ceci.claimsworkbenchapi.auth.entity.UserRole;
+import com.ceci.claimsworkbenchapi.auth.repository.UserAccountRepository;
+import com.ceci.claimsworkbenchapi.auth.service.CurrentUserProvider;
+import com.ceci.claimsworkbenchapi.claims.entity.Claim;
+import com.ceci.claimsworkbenchapi.claims.entity.ClaimStatus;
+import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
+import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
+import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
+import com.ceci.claimsworkbenchapi.documents.config.DocumentStorageProperties;
+import com.ceci.claimsworkbenchapi.documents.dto.ClaimDocumentDownload;
+import com.ceci.claimsworkbenchapi.documents.dto.ClaimDocumentDto;
+import com.ceci.claimsworkbenchapi.documents.entity.ClaimDocument;
+import com.ceci.claimsworkbenchapi.documents.mapper.ClaimDocumentMapper;
+import com.ceci.claimsworkbenchapi.documents.repository.ClaimDocumentRepository;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class ClaimDocumentServiceTest {
+
+    private static final UUID OWNER_ID = UUID.fromString("22222222-2222-2222-2222-222222222222");
+    private static final UUID OTHER_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
+
+    @TempDir
+    Path tempDir;
+
+    private Claim ownedClaim;
+    private Map<UUID, ClaimDocument> docStore;
+    private ClaimDocumentService service;
+
+    @BeforeEach
+    void setUp() {
+        UserAccount owner = UserAccount.builder()
+                .id(OWNER_ID)
+                .name("Maya Lin")
+                .email("contributor@protectyou.insure")
+                .passwordHash("hash")
+                .role(UserRole.CONTRIBUTOR)
+                .build();
+        ownedClaim = Claim.builder()
+                .id(UUID.randomUUID())
+                .ownerUser(owner)
+                .status(ClaimStatus.SUBMITTED)
+                .build();
+        docStore = new LinkedHashMap<>();
+
+        DocumentStorageProperties props = new DocumentStorageProperties(
+                DocumentStorageProperties.StorageMode.LOCAL,
+                tempDir.toString(),
+                "protectyou-claims-documents",
+                "claims",
+                1024L,
+                null,
+                null
+        );
+
+        service = new ClaimDocumentService(
+                stubClaimRepo(Map.of(ownedClaim.getId(), ownedClaim)),
+                stubDocumentRepo(),
+                stubUserRepo(Map.of(OWNER_ID, owner)),
+                new LocalDocumentStorageAdapter(props),
+                props,
+                new ClaimDocumentMapper(),
+                new CurrentUserProvider()
+        );
+
+        authenticateAs(OWNER_ID, "Maya Lin", "contributor@protectyou.insure", UserRole.CONTRIBUTOR);
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void shouldUploadListAndDownloadDocumentWithSanitizedFileName() {
+        byte[] content = "claim-evidence-pdf".getBytes(StandardCharsets.UTF_8);
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "../../folder/police report.pdf",
+                "application/octet-stream",
+                content
+        );
+
+        ClaimDocumentDto uploaded = service.uploadDocument(ownedClaim.getId(), file);
+
+        assertThat(uploaded.id()).isNotNull();
+        assertThat(uploaded.claimId()).isEqualTo(ownedClaim.getId());
+        assertThat(uploaded.fileName()).isEqualTo("police_report.pdf");
+        assertThat(uploaded.contentType()).isEqualTo("application/pdf");
+        assertThat(uploaded.sizeBytes()).isEqualTo(content.length);
+        assertThat(uploaded.storageUri()).startsWith("gs://protectyou-claims-documents/claims/");
+        assertThat(uploaded.consoleUrl()).startsWith("https://console.cloud.google.com/storage/browser/_details/");
+        assertThat(uploaded.uploadedByUserId()).isEqualTo(OWNER_ID);
+        assertThat(uploaded.uploadedByName()).isEqualTo("Maya Lin");
+
+        List<ClaimDocumentDto> listed = service.listDocuments(ownedClaim.getId());
+        assertThat(listed).hasSize(1);
+        assertThat(listed.getFirst().id()).isEqualTo(uploaded.id());
+
+        ClaimDocumentDownload download = service.downloadDocument(ownedClaim.getId(), uploaded.id());
+        assertThat(download.content()).isEqualTo(content);
+        assertThat(download.metadata().fileName()).isEqualTo("police_report.pdf");
+    }
+
+    @Test
+    void shouldRejectEmptyOversizedOrUnsupportedDocuments() {
+        MockMultipartFile empty = new MockMultipartFile("file", "empty.pdf", "application/pdf", new byte[0]);
+        assertThatThrownBy(() -> service.uploadDocument(ownedClaim.getId(), empty))
+                .isInstanceOf(BusinessValidationException.class)
+                .hasMessageContaining("empty");
+
+        MockMultipartFile oversized = new MockMultipartFile(
+                "file",
+                "huge.pdf",
+                "application/pdf",
+                new byte[2048]
+        );
+        assertThatThrownBy(() -> service.uploadDocument(ownedClaim.getId(), oversized))
+                .isInstanceOf(BusinessValidationException.class)
+                .hasMessageContaining("maximum allowed size");
+
+        MockMultipartFile executable = new MockMultipartFile(
+                "file",
+                "payload.exe",
+                "application/x-msdownload",
+                "MZ".getBytes(StandardCharsets.UTF_8)
+        );
+        assertThatThrownBy(() -> service.uploadDocument(ownedClaim.getId(), executable))
+                .isInstanceOf(BusinessValidationException.class)
+                .hasMessageContaining("Unsupported document content type");
+    }
+
+    @Test
+    void shouldEnforceStrictOwnerScopingReturning404ForAnotherUser() {
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "estimate.pdf",
+                "application/pdf",
+                "estimate".getBytes(StandardCharsets.UTF_8)
+        );
+        ClaimDocumentDto uploaded = service.uploadDocument(ownedClaim.getId(), file);
+
+        authenticateAs(OTHER_ID, "Aarav Mehta", "admin@protectyou.insure", UserRole.ADMIN);
+
+        assertThatThrownBy(() -> service.uploadDocument(ownedClaim.getId(), file))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> service.listDocuments(ownedClaim.getId()))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> service.downloadDocument(ownedClaim.getId(), uploaded.id()))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    private static void authenticateAs(UUID id, String name, String email, UserRole role) {
+        AuthenticatedUser principal = new AuthenticatedUser(id, name, email, role, null);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, List.of())
+        );
+    }
+
+    private static ClaimRepository stubClaimRepo(Map<UUID, Claim> claims) {
+        return (ClaimRepository) Proxy.newProxyInstance(
+                ClaimRepository.class.getClassLoader(),
+                new Class<?>[]{ClaimRepository.class},
+                (proxy, method, args) -> {
+                    if (method.getDeclaringClass() == Object.class) {
+                        return switch (method.getName()) {
+                            case "hashCode" -> System.identityHashCode(proxy);
+                            case "equals" -> proxy == args[0];
+                            case "toString" -> "StubClaimRepository";
+                            default -> null;
+                        };
+                    }
+                    if ("findByIdAndOwnerUserId".equals(method.getName())) {
+                        UUID claimId = (UUID) args[0];
+                        UUID ownerId = (UUID) args[1];
+                        return Optional.ofNullable(claims.get(claimId))
+                                .filter(c -> Objects.equals(c.getOwnerUser().getId(), ownerId));
+                    }
+                    throw new UnsupportedOperationException("Unexpected ClaimRepository call: " + method.getName());
+                }
+        );
+    }
+
+    private ClaimDocumentRepository stubDocumentRepo() {
+        return (ClaimDocumentRepository) Proxy.newProxyInstance(
+                ClaimDocumentRepository.class.getClassLoader(),
+                new Class<?>[]{ClaimDocumentRepository.class},
+                (proxy, method, args) -> {
+                    if (method.getDeclaringClass() == Object.class) {
+                        return switch (method.getName()) {
+                            case "hashCode" -> System.identityHashCode(proxy);
+                            case "equals" -> proxy == args[0];
+                            case "toString" -> "StubClaimDocumentRepository";
+                            default -> null;
+                        };
+                    }
+                    return switch (method.getName()) {
+                        case "saveAndFlush" -> {
+                            ClaimDocument doc = (ClaimDocument) args[0];
+                            if (doc.getId() == null) {
+                                doc.setId(UUID.randomUUID());
+                            }
+                            if (doc.getUploadedAt() == null) {
+                                doc.setUploadedAt(Instant.now());
+                            }
+                            docStore.put(doc.getId(), doc);
+                            yield doc;
+                        }
+                        case "findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc" -> {
+                            UUID claimId = (UUID) args[0];
+                            UUID ownerId = (UUID) args[1];
+                            yield docStore.values().stream()
+                                    .filter(d -> Objects.equals(d.getClaim().getId(), claimId))
+                                    .filter(d -> Objects.equals(d.getClaim().getOwnerUser().getId(), ownerId))
+                                    .sorted(Comparator.comparing(ClaimDocument::getUploadedAt).reversed())
+                                    .toList();
+                        }
+                        case "findByIdAndClaimIdAndClaimOwnerUserId" -> {
+                            UUID docId = (UUID) args[0];
+                            UUID claimId = (UUID) args[1];
+                            UUID ownerId = (UUID) args[2];
+                            yield Optional.ofNullable(docStore.get(docId))
+                                    .filter(d -> Objects.equals(d.getClaim().getId(), claimId))
+                                    .filter(d -> Objects.equals(d.getClaim().getOwnerUser().getId(), ownerId));
+                        }
+                        default -> throw new UnsupportedOperationException(
+                                "Unexpected ClaimDocumentRepository call: " + method.getName()
+                        );
+                    };
+                }
+        );
+    }
+
+    private static UserAccountRepository stubUserRepo(Map<UUID, UserAccount> users) {
+        return (UserAccountRepository) Proxy.newProxyInstance(
+                UserAccountRepository.class.getClassLoader(),
+                new Class<?>[]{UserAccountRepository.class},
+                (proxy, method, args) -> {
+                    if (method.getDeclaringClass() == Object.class) {
+                        return switch (method.getName()) {
+                            case "hashCode" -> System.identityHashCode(proxy);
+                            case "equals" -> proxy == args[0];
+                            case "toString" -> "StubUserAccountRepository";
+                            default -> null;
+                        };
+                    }
+                    if ("findById".equals(method.getName())) {
+                        return Optional.ofNullable(users.get((UUID) args[0]));
+                    }
+                    throw new UnsupportedOperationException("Unexpected UserAccountRepository call: " + method.getName());
+                }
+        );
+    }
+}

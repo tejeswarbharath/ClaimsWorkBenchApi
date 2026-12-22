@@ -41,3 +41,10 @@ app:
       - http://localhost:4200
   auth:
     seed-dummy-users: false
+  documents:
+    storage:
+      mode: local
+      local-root-dir: ${TEST_DOCUMENT_LOCAL_DIR:./target/test-claim-documents}
+      gcs-bucket: protectyou-claims-documents-test
+      gcs-prefix: claims
+      max-file-size-bytes: 10485760

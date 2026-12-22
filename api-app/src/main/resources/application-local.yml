@@ -46,3 +46,10 @@ app:
       - http://127.0.0.1:4200
   auth:
     seed-dummy-users: true
+  documents:
+    storage:
+      mode: ${DOCUMENT_STORAGE_MODE:local}
+      local-root-dir: ${DOCUMENT_LOCAL_DIR:./data/claim-documents}
+      gcs-bucket: ${DOCUMENT_GCS_BUCKET:protectyou-claims-documents}
+      gcs-prefix: claims
+      max-file-size-bytes: 10485760

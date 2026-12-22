@@ -62,7 +62,11 @@ app:
     kafka:
       enabled: false
       topic: claims.notifications.test
+      dlt-topic: claims.notifications.test.dlt
       consumer-group-id: claims-workbench-notifications-test
+      consumer-max-retries: 2
+      consumer-retry-initial-interval-ms: 100
+      consumer-retry-max-interval-ms: 1000
     mail:
       enabled: false
       from: noreply@protectyou-insurance.local

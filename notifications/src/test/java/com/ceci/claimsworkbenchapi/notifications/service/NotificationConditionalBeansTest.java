@@ -1,6 +1,7 @@
 package com.ceci.claimsworkbenchapi.notifications.service;
 
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationConfig;
+import com.ceci.claimsworkbenchapi.notifications.repository.ProcessedEventRepository;
 import com.ceci.claimsworkbenchapi.notifications.repository.TransactionalOutboxRepository;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.junit.jupiter.api.Test;
@@ -9,8 +10,11 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
+import org.springframework.kafka.listener.CommonErrorHandler;
+import org.springframework.kafka.listener.DefaultErrorHandler;
 
 import java.lang.reflect.Proxy;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -39,11 +43,12 @@ class NotificationConditionalBeansTest {
                     assertThat(context).doesNotHaveBean(KafkaClaimNotificationProducer.class);
                     assertThat(context).doesNotHaveBean(ClaimNotificationConsumer.class);
                     assertThat(context).doesNotHaveBean(NewTopic.class);
+                    assertThat(context).doesNotHaveBean(CommonErrorHandler.class);
                 });
     }
 
     @Test
-    void registersKafkaProducerConsumerAndTopicWhenKafkaEnabled() {
+    void registersKafkaProducerConsumerDltTopicAndErrorHandlerWhenKafkaEnabled() {
         contextRunner
                 .withPropertyValues(
                         "app.notifications.kafka.enabled=true",
@@ -55,9 +60,14 @@ class NotificationConditionalBeansTest {
                     assertThat(context).hasSingleBean(ClaimNotificationConsumer.class);
                     assertThat(context).hasSingleBean(ClaimNotificationPort.class);
                     assertThat(context).doesNotHaveBean(LoggingClaimNotificationPublisher.class);
-                    assertThat(context).hasSingleBean(NewTopic.class);
-                    assertThat(context.getBean(NewTopic.class).name()).isEqualTo("claims.notifications.custom");
+                    assertThat(context).hasSingleBean(CommonErrorHandler.class);
+                    assertThat(context.getBean(CommonErrorHandler.class)).isInstanceOf(DefaultErrorHandler.class);
                     assertThat(context).doesNotHaveBean(OutboxClaimNotificationPublisher.class);
+
+                    Map<String, NewTopic> topics = context.getBeansOfType(NewTopic.class);
+                    assertThat(topics.values())
+                            .extracting(NewTopic::name)
+                            .containsExactlyInAnyOrder("claims.notifications.custom", "claims.notifications.custom.dlt");
                 });
     }
 
@@ -74,6 +84,7 @@ class NotificationConditionalBeansTest {
                     assertThat(context).hasSingleBean(OutboxClaimNotificationPublisher.class);
                     assertThat(context).hasSingleBean(OutboxRelayService.class);
                     assertThat(context).hasSingleBean(KafkaClaimNotificationProducer.class);
+                    assertThat(context).hasSingleBean(CommonErrorHandler.class);
                     assertThat(context.getBean(ClaimNotificationPort.class))
                             .isInstanceOf(OutboxClaimNotificationPublisher.class);
                 });
@@ -84,21 +95,30 @@ class NotificationConditionalBeansTest {
 
         @Bean
         TransactionalOutboxRepository transactionalOutboxRepository() {
-            return (TransactionalOutboxRepository) Proxy.newProxyInstance(
-                    TransactionalOutboxRepository.class.getClassLoader(),
-                    new Class<?>[]{TransactionalOutboxRepository.class},
+            return proxyRepo(TransactionalOutboxRepository.class, "StubTransactionalOutboxRepository");
+        }
+
+        @Bean
+        ProcessedEventRepository processedEventRepository() {
+            return proxyRepo(ProcessedEventRepository.class, "StubProcessedEventRepository");
+        }
+
+        private static <T> T proxyRepo(Class<T> iface, String label) {
+            return iface.cast(Proxy.newProxyInstance(
+                    iface.getClassLoader(),
+                    new Class<?>[]{iface},
                     (proxy, method, args) -> {
                         if (method.getDeclaringClass() == Object.class) {
                             return switch (method.getName()) {
                                 case "hashCode" -> System.identityHashCode(proxy);
                                 case "equals" -> proxy == args[0];
-                                case "toString" -> "StubTransactionalOutboxRepository";
+                                case "toString" -> label;
                                 default -> null;
                             };
                         }
                         return null;
                     }
-            );
+            ));
         }
 
         @Bean

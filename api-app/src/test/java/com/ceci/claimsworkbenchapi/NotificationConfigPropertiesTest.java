@@ -23,7 +23,9 @@ class NotificationConfigPropertiesTest {
 
             assertThat(props.kafka().enabled()).isFalse();
             assertThat(props.kafka().topic()).isEqualTo("claims.notifications");
+            assertThat(props.kafka().dltTopic()).isEqualTo("claims.notifications.dlt");
             assertThat(props.kafka().consumerGroupId()).isEqualTo("claims-workbench-notifications");
+            assertThat(props.kafka().consumerMaxRetries()).isEqualTo(3);
             assertThat(props.mail().enabled()).isFalse();
             assertThat(props.mail().from()).isEqualTo("noreply@protectyou-insurance.local");
             assertThat(props.appBaseUrl()).isEqualTo("http://localhost:4200");
@@ -44,6 +46,8 @@ class NotificationConfigPropertiesTest {
 
                     assertThat(props.kafka().enabled()).isTrue();
                     assertThat(props.kafka().topic()).isEqualTo("claims.notifications");
+                    assertThat(props.kafka().dltTopic()).isEqualTo("claims.notifications.dlt");
+                    assertThat(props.kafka().consumerMaxRetries()).isEqualTo(3);
                     assertThat(props.mail().enabled()).isTrue();
                     assertThat(context.getEnvironment().getProperty("spring.kafka.bootstrap-servers"))
                             .isEqualTo("localhost:9092");
@@ -66,6 +70,8 @@ class NotificationConfigPropertiesTest {
 
                     assertThat(props.kafka().enabled()).isFalse();
                     assertThat(props.kafka().topic()).isEqualTo("claims.notifications.test");
+                    assertThat(props.kafka().dltTopic()).isEqualTo("claims.notifications.test.dlt");
+                    assertThat(props.kafka().consumerMaxRetries()).isEqualTo(2);
                     assertThat(props.mail().enabled()).isFalse();
                     assertThat(context.getEnvironment().getProperty("spring.kafka.listener.auto-startup", Boolean.class))
                             .isFalse();

@@ -198,7 +198,7 @@ class OutboxRelayServiceTest {
 
     private static NotificationProperties properties(boolean kafkaEnabled, int maxAttempts) {
         return new NotificationProperties(
-                new NotificationProperties.Kafka(kafkaEnabled, "claims.notifications", "claims-group"),
+                NotificationProperties.Kafka.defaults(kafkaEnabled, "claims.notifications", "claims-group"),
                 new NotificationProperties.Mail(!kafkaEnabled, "noreply@protectyou-insurance.local", ""),
                 new NotificationProperties.Outbox(true, false, 10, maxAttempts, 5_000L, 300_000L, 5_000L, 30_000L),
                 "http://localhost:4200",

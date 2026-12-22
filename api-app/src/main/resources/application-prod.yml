@@ -68,7 +68,11 @@ app:
     kafka:
       enabled: ${NOTIFICATIONS_KAFKA_ENABLED:false}
       topic: ${NOTIFICATIONS_KAFKA_TOPIC:claims.notifications}
+      dlt-topic: ${NOTIFICATIONS_KAFKA_DLT_TOPIC:claims.notifications.dlt}
       consumer-group-id: ${NOTIFICATIONS_KAFKA_CONSUMER_GROUP:claims-workbench-notifications}
+      consumer-max-retries: ${NOTIFICATIONS_KAFKA_MAX_RETRIES:3}
+      consumer-retry-initial-interval-ms: ${NOTIFICATIONS_KAFKA_RETRY_INITIAL_MS:1000}
+      consumer-retry-max-interval-ms: ${NOTIFICATIONS_KAFKA_RETRY_MAX_MS:30000}
     mail:
       enabled: ${NOTIFICATIONS_MAIL_ENABLED:false}
       from: ${NOTIFICATIONS_MAIL_FROM:noreply@protectyou-insurance.local}

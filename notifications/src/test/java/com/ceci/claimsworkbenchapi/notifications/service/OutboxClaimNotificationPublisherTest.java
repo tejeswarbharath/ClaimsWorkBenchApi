@@ -40,7 +40,7 @@ class OutboxClaimNotificationPublisherTest {
         );
 
         NotificationProperties props = new NotificationProperties(
-                new NotificationProperties.Kafka(true, "claims.notifications", "claims-group"),
+                NotificationProperties.Kafka.defaults(true, "claims.notifications", "claims-group"),
                 new NotificationProperties.Mail(false, "noreply@protectyou-insurance.local", ""),
                 new NotificationProperties.Outbox(true, true, 25, 5, 5_000L, 300_000L, 5_000L, 30_000L),
                 "http://localhost:4200",

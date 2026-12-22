@@ -28,7 +28,7 @@ class KafkaClaimNotificationProducerTest {
     void publishesSerializedEventKeyedByClaimIdToConfiguredTopic() {
         RecordingKafkaTemplate kafkaTemplate = new RecordingKafkaTemplate();
         NotificationProperties props = new NotificationProperties(
-                new NotificationProperties.Kafka(true, "claims.notifications.v1", "claims-group"),
+                NotificationProperties.Kafka.defaults(true, "claims.notifications.v1", "claims-group"),
                 new NotificationProperties.Mail(false, "noreply@protectyou-insurance.local", ""),
                 null,
                 "http://localhost:4200",
@@ -62,7 +62,7 @@ class KafkaClaimNotificationProducerTest {
     void loggingFallbackPublisherDispatchesDirectlyThroughEmailService() {
         List<SimpleMailMessage> sentMessages = new ArrayList<>();
         NotificationProperties props = new NotificationProperties(
-                new NotificationProperties.Kafka(false, "claims.notifications", "claims-group"),
+                NotificationProperties.Kafka.defaults(false, "claims.notifications", "claims-group"),
                 new NotificationProperties.Mail(true, "noreply@protectyou-insurance.local", ""),
                 null,
                 "http://localhost:4200",

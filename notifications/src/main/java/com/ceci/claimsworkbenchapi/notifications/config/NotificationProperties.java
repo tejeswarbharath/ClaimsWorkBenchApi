@@ -18,7 +18,7 @@ public record NotificationProperties(
 ) {
 
     public NotificationProperties {
-        kafka = kafka == null ? new Kafka(false, null, null) : kafka;
+        kafka = kafka == null ? Kafka.defaults(false, null, null) : kafka;
         mail = mail == null ? new Mail(false, null, null) : mail;
         outbox = outbox == null ? new Outbox(false, false, 0, 0, 0, 0, 0, 0) : outbox;
         appBaseUrl = (appBaseUrl == null || appBaseUrl.isBlank())
@@ -35,13 +35,31 @@ public record NotificationProperties(
     public record Kafka(
             boolean enabled,
             @NotBlank String topic,
-            @NotBlank String consumerGroupId
+            @NotBlank String consumerGroupId,
+            String dltTopic,
+            @Min(0) Integer consumerMaxRetries,
+            @Min(100) Long consumerRetryInitialIntervalMs,
+            @Min(100) Long consumerRetryMaxIntervalMs
     ) {
         public Kafka {
             topic = (topic == null || topic.isBlank()) ? "claims.notifications" : topic.trim();
             consumerGroupId = (consumerGroupId == null || consumerGroupId.isBlank())
                     ? "claims-workbench-notifications"
                     : consumerGroupId.trim();
+            dltTopic = (dltTopic == null || dltTopic.isBlank())
+                    ? topic + ".dlt"
+                    : dltTopic.trim();
+            consumerMaxRetries = consumerMaxRetries == null ? 3 : consumerMaxRetries;
+            consumerRetryInitialIntervalMs = (consumerRetryInitialIntervalMs == null || consumerRetryInitialIntervalMs <= 0)
+                    ? 1_000L
+                    : consumerRetryInitialIntervalMs;
+            consumerRetryMaxIntervalMs = (consumerRetryMaxIntervalMs == null || consumerRetryMaxIntervalMs <= 0)
+                    ? 30_000L
+                    : consumerRetryMaxIntervalMs;
+        }
+
+        public static Kafka defaults(boolean enabled, String topic, String consumerGroupId) {
+            return new Kafka(enabled, topic, consumerGroupId, null, 3, 1_000L, 30_000L);
         }
     }
 

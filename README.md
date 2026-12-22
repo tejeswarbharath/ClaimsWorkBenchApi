@@ -8,7 +8,7 @@ Backend service for the **ProtectYou Insurance Claims Workbench** (motor & prope
 
 | Maven Module | Package | Responsibility |
 | --- | --- | --- |
-| `common` | `com.ceci.claimsworkbenchapi.common` | Shared cross-cutting contracts, exceptions, and OpenAPI primitives |
+| `common` | `com.ceci.claimsworkbenchapi.common` | Shared cross-cutting contracts, exceptions (`ApiException`, `409`/`412`/`503`), Caffeine caching, and OpenAPI primitives |
 | `auth` | `com.ceci.claimsworkbenchapi.auth` | Authentication, login roles (`Admin`, `Contributor`), user accounts, and ownership scoping |
 | `claims` | `com.ceci.claimsworkbenchapi.claims` | Claimants, policies (market/region & currency), claims, statuses, search, and exposure metrics |
 | `documents` | `com.ceci.claimsworkbenchapi.documents` | `ClaimDocument` metadata in PostgreSQL and storage adapter abstraction (GCS + local/mock adapter) |
@@ -129,8 +129,20 @@ All workflow endpoints are strictly owner-scoped (`404` on unknown or another us
   - `gcs` (`GcsDocumentStorageAdapter`, default in `prod`): uploads/downloads via GCS JSON API using `DOCUMENT_GCS_BUCKET`, `DOCUMENT_GCS_PREFIX`, and `DOCUMENT_GCS_ACCESS_TOKEN`.
 
 ### Kafka & Mailpit Notifications
-- When `app.notifications.kafka.enabled=true` (enabled in `local` profile), `KafkaClaimNotificationProducer` publishes JSON events keyed by `claimId` to Kafka topic `claims.notifications` (`KAFKA_BOOTSTRAP_SERVERS`, default `localhost:9092`), and `ClaimNotificationConsumer` dispatches emails via `EmailDispatchService` (`JavaMailSender` -> Mailpit `localhost:1025`, Web UI at `http://localhost:8025`).
-- When Kafka is disabled (`app.notifications.kafka.enabled=false`, default in base/`test`/`prod`), `LoggingClaimNotificationPublisher` logs and dispatches directly through `EmailDispatchService` (dry-run logging when `NOTIFICATIONS_MAIL_ENABLED=false`).
+- When `app.notifications.kafka.enabled=true` (enabled in `local` profile), `ClaimWorkflowService` writes notifications atomically into `transactional_outbox` (`OutboxClaimNotificationPublisher`) inside the workflow transaction, and `OutboxRelayService` relays due rows to `claims.notifications` via `KafkaClaimNotificationProducer` (`localhost:9092`), while `ClaimNotificationConsumer` deduplicates via `processed_events` and dispatches emails through `EmailDispatchService` (`JavaMailSender` -> Mailpit `localhost:1025`, Web UI at `http://localhost:8025`). Exhausted or invalid Kafka records route to `claims.notifications.dlt` via `DefaultErrorHandler` + `DeadLetterPublishingRecoverer`.
+- When Kafka is disabled (`app.notifications.kafka.enabled=false`, default in `test`/`prod` unless overridden), notifications either stay in-process (`LoggingClaimNotificationPublisher` when `outbox.enabled=false`) or relay directly through `EmailDispatchService` (dry-run logging when `NOTIFICATIONS_MAIL_ENABLED=false`).
+
+---
+
+## High-Concurrency, Outbox, Resilience4j & Caching (Phase 5)
+
+| Layer | Implementation Details |
+| --- | --- |
+| **Database & Pool Tuning (`V3`, HikariCP, Virtual Threads)** | Flyway `V3__outbox_and_idempotency.sql` adds `transactional_outbox` and `processed_events`. Spring virtual threads (`spring.threads.virtual.enabled=true`), Tomcat queue/connection limits, and profile-tuned HikariCP pools (`30` base / `15` local / `10` NeonDB `prod`) pair with explicit `TransactionOperations` boundaries so document upload/download I/O and SMTP calls never hold DB connections. Failed metadata commits trigger compensating object deletion. |
+| **Optimistic Concurrency (`ETag` / `If-Match`)** | JPA `@Version` + HTTP `If-Match` validation detect concurrent edits cleanly (`409 CONFLICT` / `412 PRECONDITION_FAILED` supported via `GlobalExceptionHandler`). |
+| **Transactional Outbox & Idempotent Consumer** | `OutboxClaimNotificationPublisher` records events inside the state-transition DB transaction; `@Scheduled OutboxRelayService` claims batches with `FOR UPDATE SKIP LOCKED`, backs off exponentially (`initialBackoffMs` -> `maxBackoffMs`), moves exhausted events to `DEAD_LETTER`, and increments Micrometer counters (`claims.notifications.outbox.*`). `ClaimNotificationConsumer` deduplicates `eventId` PKs against `ProcessedEventRepository` while running SMTP dispatch outside DB transactions, and Spring Kafka `DefaultErrorHandler` retries transient failures before routing to `claims.notifications.dlt` (`claims.notifications.consumer.*`). |
+| **Resilience4j (`2.4.0`) & Client Timeouts** | `documentStorage` and `emailDispatch` are wrapped in Resilience4j `Bulkhead` + `CircuitBreaker` instances configured in `application*.yml`. `GcsDocumentStorageAdapter` enforces `gcs-connect-timeout-ms` / `gcs-read-timeout-ms` (`JdkClientHttpRequestFactory`) and `ClaimDocumentService` fails fast with HTTP `503 SERVICE_UNAVAILABLE` (`ServiceUnavailableException`). `JavaMailSender` sets SMTP `connectiontimeout`/`timeout`/`writetimeout` and `EmailDispatchService` emits `EmailDispatchTransientException` (`CIRCUIT_OPEN` / `BULKHEAD_FULL`) so callers defer/retry instead of hanging threads. |
+| **Owner-Scoped Caffeine Caching (`app.cache.*`)** | `CacheConfig` registers bounded TTL `CaffeineCache`s (`claims::detail`, `claims::summary`, `claims::list`, `documents::list`, `workflow::events`) monitored via `CaffeineCacheMetrics`. `@Cacheable` read delegates (`ClaimReadCacheService`, `DocumentReadCacheService`, `WorkflowReadCacheService`) use typed `OwnerScopedCacheKey`s (`ownerUserId` required), and `OwnerScopedCacheEvictor` evicts only the mutating owner's entries after commit on claim create/update, workflow transition, and document upload. |
 
 ---
 
@@ -148,11 +160,16 @@ Compile all modules including tests:
 ./mvnw clean test-compile
 ```
 
-Run unit and WebMvc slice tests across all modules (without requiring live Postgres; use `.\mvnw.cmd` on Windows):
+Run unit, WebMvc slice, caching, and multi-threaded concurrency stress tests across all modules (without requiring live Postgres; use `.\mvnw.cmd` on Windows):
 
 ```bash
 ./mvnw test "-Dtest=!ClaimsWorkBenchApiApplicationTests" "-Dsurefire.failIfNoSpecifiedTests=false"
 ```
+
+Multi-threaded concurrency verification suites (`ExecutorService` + `CountDownLatch`) cover:
+- `ClaimConcurrencyTest` & `ClaimWorkflowConcurrencyTest`: parallel stale `ETag` claim edits and simultaneous workflow transitions (`1` winner, all others `409` / rejected with single audit & notification).
+- `NotificationConcurrencyTest`: parallel outbox relays claiming disjoint batches without duplicate sends, plus parallel duplicate `eventId` deliveries handling PK races cleanly.
+- `ClaimConcurrencyTest.concurrentCachedReadsAndMutationsAcrossTwoOwnersNeverLeakOrStaleState`: concurrent reads + updates across two users against Spring Caffeine caches with zero cross-owner leakage.
 
 Run the full test suite including `ClaimsWorkBenchApiApplicationTests` (requires PostgreSQL running with `claims_workbench_test` database):
 

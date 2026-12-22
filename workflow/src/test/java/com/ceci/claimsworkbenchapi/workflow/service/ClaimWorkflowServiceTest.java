@@ -284,6 +284,56 @@ class ClaimWorkflowServiceTest {
         assertThat(steps).containsExactly("tx:start", "tx:commit", "notify:DIRECTOR_REVIEW_REQUESTED");
     }
 
+    @Test
+    void persistsOutboxEventsAtomicallyInsideSameWorkflowTransaction() {
+        List<String> steps = new ArrayList<>();
+        AtomicBoolean inTx = new AtomicBoolean(false);
+
+        TestHarness harness = new TestHarness(UserRole.ADMIN, OWNER_ID);
+        harness.seedClaim(CLAIM_ID, OWNER_ID, ClaimStatus.PENDING_FINANCE_APPROVAL, 2L);
+
+        TransactionOperations txOps = new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                steps.add("tx:start");
+                inTx.set(true);
+                try {
+                    return action.doInTransaction(new SimpleTransactionStatus());
+                } finally {
+                    inTx.set(false);
+                    steps.add("tx:commit");
+                }
+            }
+        };
+
+        ClaimNotificationPort transactionalOutboxPort = new ClaimNotificationPort() {
+            @Override
+            public boolean persistsInCurrentTransaction() {
+                return true;
+            }
+
+            @Override
+            public void publish(ClaimNotificationEvent event) {
+                assertThat(inTx.get()).isTrue();
+                steps.add("outbox:" + event.type());
+            }
+        };
+
+        ClaimWorkflowService atomicOutboxService = harness.withTxAndPort(txOps, transactionalOutboxPort);
+        atomicOutboxService.executeAction(
+                CLAIM_ID,
+                new ClaimWorkflowActionRequest(WorkflowActionType.FINANCE_APPROVE, "Approved", 2L),
+                null
+        );
+
+        assertThat(steps).containsExactly(
+                "tx:start",
+                "outbox:PARTNER_REPAIR_DISPATCHED",
+                "outbox:CUSTOMER_REPAIR_IN_PROGRESS",
+                "tx:commit"
+        );
+    }
+
     private static final class TestHarness {
         private final Map<UUID, UserAccount> users = new ConcurrentHashMap<>();
         private final Map<UUID, Claim> claims = new ConcurrentHashMap<>();

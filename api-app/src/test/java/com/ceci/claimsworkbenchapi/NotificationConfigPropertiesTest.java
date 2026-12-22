@@ -28,6 +28,9 @@ class NotificationConfigPropertiesTest {
             assertThat(props.mail().from()).isEqualTo("noreply@protectyou-insurance.local");
             assertThat(props.appBaseUrl()).isEqualTo("http://localhost:4200");
             assertThat(props.financeRecipientEmail()).isEqualTo("finance@protectyou-insurance.local");
+            assertThat(props.outbox().enabled()).isTrue();
+            assertThat(props.outbox().relayEnabled()).isTrue();
+            assertThat(props.outbox().maxAttempts()).isEqualTo(5);
         });
     }
 
@@ -48,6 +51,8 @@ class NotificationConfigPropertiesTest {
                             .isEqualTo("localhost");
                     assertThat(context.getEnvironment().getProperty("spring.mail.port", Integer.class))
                             .isEqualTo(1025);
+                    assertThat(props.outbox().enabled()).isTrue();
+                    assertThat(props.outbox().relayEnabled()).isTrue();
                 });
     }
 
@@ -64,6 +69,8 @@ class NotificationConfigPropertiesTest {
                     assertThat(props.mail().enabled()).isFalse();
                     assertThat(context.getEnvironment().getProperty("spring.kafka.listener.auto-startup", Boolean.class))
                             .isFalse();
+                    assertThat(props.outbox().enabled()).isFalse();
+                    assertThat(props.outbox().relayEnabled()).isFalse();
                 });
     }
 

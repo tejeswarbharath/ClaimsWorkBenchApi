@@ -207,6 +207,13 @@ public class ClaimWorkflowService {
                     documents
             );
 
+            boolean dispatchInTx = claimNotificationPort.persistsInCurrentTransaction();
+            if (dispatchInTx) {
+                for (ClaimNotificationEvent notification : notifications) {
+                    claimNotificationPort.publish(notification);
+                }
+            }
+
             ClaimDetailResponse claimResponse = claimMapper.toDetailResponse(savedClaim, currentUser);
             ClaimEventResponse eventResponse = claimWorkflowMapper.toEventResponse(auditEvent);
             ClaimWorkflowActionResponse response = new ClaimWorkflowActionResponse(
@@ -214,11 +221,13 @@ public class ClaimWorkflowService {
                     eventResponse,
                     WorkflowActionType.availableActionsFor(savedClaim.getStatus())
             );
-            return new TransitionCommitResult(response, notifications);
+            return new TransitionCommitResult(response, dispatchInTx ? List.of() : notifications);
         }));
 
-        // Dispatch notifications strictly after the database transaction has committed
-        dispatchNotifications(commitResult.notifications(), claimId);
+        // Dispatch direct notifications strictly after DB commit when outbox persistence is inactive
+        if (!commitResult.notifications().isEmpty()) {
+            dispatchNotifications(commitResult.notifications(), claimId);
+        }
         return commitResult.response();
     }
 

@@ -80,6 +80,16 @@ app:
       enabled: ${NOTIFICATIONS_MAIL_ENABLED:true}
       from: ${NOTIFICATIONS_MAIL_FROM:noreply@protectyou-insurance.local}
       reply-to: ${NOTIFICATIONS_MAIL_REPLY_TO:claims-support@protectyou-insurance.local}
+    outbox:
+      enabled: ${NOTIFICATIONS_OUTBOX_ENABLED:true}
+      relay-enabled: ${NOTIFICATIONS_OUTBOX_RELAY_ENABLED:true}
+      batch-size: 50
+      max-attempts: 5
+      initial-backoff-ms: 5000
+      max-backoff-ms: 300000
+      send-timeout-ms: 5000
+      lease-duration-ms: 30000
+      poll-interval-ms: 5000
     app-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:4200}
     finance-recipient-email: ${FINANCE_NOTIFICATION_EMAIL:finance@protectyou-insurance.local}
     finance-recipient-name: ${FINANCE_NOTIFICATION_NAME:ProtectYou Finance Team}

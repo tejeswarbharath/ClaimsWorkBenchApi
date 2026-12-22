@@ -13,8 +13,12 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Slf4j
 @Service
@@ -82,6 +86,30 @@ public class KafkaClaimNotificationProducer implements ClaimNotificationPort {
                             normalized.type(), key, topic);
                 }
             });
+        }
+    }
+
+    public void publishRawAndWait(String topic, String key, String payload, Duration timeout) {
+        Objects.requireNonNull(topic, "topic must not be null");
+        Objects.requireNonNull(key, "key must not be null");
+        Objects.requireNonNull(payload, "payload must not be null");
+        long timeoutMs = Math.max(timeout != null ? timeout.toMillis() : 5_000L, 100L);
+
+        CompletableFuture<SendResult<String, String>> future = kafkaTemplate.send(topic, key, payload);
+        if (future == null) {
+            return;
+        }
+        try {
+            SendResult<String, String> result = future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            if (result != null && result.getRecordMetadata() != null) {
+                log.info("Relayed outbox notification key={} topic={} partition={} offset={}",
+                        key, topic, result.getRecordMetadata().partition(), result.getRecordMetadata().offset());
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while publishing outbox event to Kafka topic " + topic, ex);
+        } catch (ExecutionException | TimeoutException ex) {
+            throw new IllegalStateException("Failed to publish outbox event to Kafka topic " + topic, ex);
         }
     }
 }

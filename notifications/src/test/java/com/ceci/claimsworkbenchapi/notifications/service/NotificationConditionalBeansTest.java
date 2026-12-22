@@ -1,6 +1,7 @@
 package com.ceci.claimsworkbenchapi.notifications.service;
 
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationConfig;
+import com.ceci.claimsworkbenchapi.notifications.repository.TransactionalOutboxRepository;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -21,6 +22,8 @@ class NotificationConditionalBeansTest {
                     EmailDispatchService.class,
                     LoggingClaimNotificationPublisher.class,
                     KafkaClaimNotificationProducer.class,
+                    OutboxClaimNotificationPublisher.class,
+                    OutboxRelayService.class,
                     ClaimNotificationConsumer.class,
                     StubKafkaTemplateConfig.class
             );
@@ -54,11 +57,49 @@ class NotificationConditionalBeansTest {
                     assertThat(context).doesNotHaveBean(LoggingClaimNotificationPublisher.class);
                     assertThat(context).hasSingleBean(NewTopic.class);
                     assertThat(context.getBean(NewTopic.class).name()).isEqualTo("claims.notifications.custom");
+                    assertThat(context).doesNotHaveBean(OutboxClaimNotificationPublisher.class);
+                });
+    }
+
+    @Test
+    void registersOutboxPublisherAsPrimaryPortAndRelayWhenOutboxEnabled() {
+        contextRunner
+                .withPropertyValues(
+                        "app.notifications.kafka.enabled=true",
+                        "app.notifications.outbox.enabled=true",
+                        "app.notifications.outbox.relay-enabled=false"
+                )
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(OutboxClaimNotificationPublisher.class);
+                    assertThat(context).hasSingleBean(OutboxRelayService.class);
+                    assertThat(context).hasSingleBean(KafkaClaimNotificationProducer.class);
+                    assertThat(context.getBean(ClaimNotificationPort.class))
+                            .isInstanceOf(OutboxClaimNotificationPublisher.class);
                 });
     }
 
     @Configuration
     static class StubKafkaTemplateConfig {
+
+        @Bean
+        TransactionalOutboxRepository transactionalOutboxRepository() {
+            return (TransactionalOutboxRepository) Proxy.newProxyInstance(
+                    TransactionalOutboxRepository.class.getClassLoader(),
+                    new Class<?>[]{TransactionalOutboxRepository.class},
+                    (proxy, method, args) -> {
+                        if (method.getDeclaringClass() == Object.class) {
+                            return switch (method.getName()) {
+                                case "hashCode" -> System.identityHashCode(proxy);
+                                case "equals" -> proxy == args[0];
+                                case "toString" -> "StubTransactionalOutboxRepository";
+                                default -> null;
+                            };
+                        }
+                        return null;
+                    }
+            );
+        }
 
         @Bean
         @SuppressWarnings("unchecked")

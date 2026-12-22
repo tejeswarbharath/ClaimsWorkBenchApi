@@ -30,6 +30,7 @@ class KafkaClaimNotificationProducerTest {
         NotificationProperties props = new NotificationProperties(
                 new NotificationProperties.Kafka(true, "claims.notifications.v1", "claims-group"),
                 new NotificationProperties.Mail(false, "noreply@protectyou-insurance.local", ""),
+                null,
                 "http://localhost:4200",
                 "finance@protectyou-insurance.local",
                 "Finance"
@@ -63,6 +64,7 @@ class KafkaClaimNotificationProducerTest {
         NotificationProperties props = new NotificationProperties(
                 new NotificationProperties.Kafka(false, "claims.notifications", "claims-group"),
                 new NotificationProperties.Mail(true, "noreply@protectyou-insurance.local", ""),
+                null,
                 "http://localhost:4200",
                 "finance@protectyou-insurance.local",
                 "Finance"

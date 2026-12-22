@@ -198,6 +198,7 @@ class EmailDispatchServiceTest {
         return new NotificationProperties(
                 new NotificationProperties.Kafka(false, "claims.notifications", "claims-group"),
                 new NotificationProperties.Mail(mailEnabled, "noreply@protectyou-insurance.local", "support@protectyou-insurance.local"),
+                null,
                 "http://localhost:4200/",
                 "finance@protectyou-insurance.local",
                 "ProtectYou Finance Team"

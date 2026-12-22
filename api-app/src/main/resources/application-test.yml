@@ -67,6 +67,9 @@ app:
       enabled: false
       from: noreply@protectyou-insurance.local
       reply-to: ""
+    outbox:
+      enabled: false
+      relay-enabled: false
     app-base-url: http://localhost:4200
     finance-recipient-email: finance@protectyou-insurance.local
     finance-recipient-name: ProtectYou Finance Team

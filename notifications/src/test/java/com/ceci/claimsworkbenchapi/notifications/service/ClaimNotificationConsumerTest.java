@@ -27,6 +27,7 @@ class ClaimNotificationConsumerTest {
                 new NotificationProperties(
                         new NotificationProperties.Kafka(true, "claims.notifications", "claims-group"),
                         new NotificationProperties.Mail(true, "noreply@protectyou-insurance.local", ""),
+                        null,
                         "http://localhost:4200",
                         "finance@protectyou-insurance.local",
                         "ProtectYou Finance Team"
@@ -65,6 +66,7 @@ class ClaimNotificationConsumerTest {
                 new NotificationProperties(
                         new NotificationProperties.Kafka(true, "claims.notifications", "claims-group"),
                         new NotificationProperties.Mail(true, "noreply@protectyou-insurance.local", ""),
+                        null,
                         "http://localhost:4200",
                         "finance@protectyou-insurance.local",
                         "ProtectYou Finance Team"
@@ -99,7 +101,7 @@ class ClaimNotificationConsumerTest {
     @Test
     void rejectsBlankOrMalformedKafkaPayload() {
         EmailDispatchService emailService = new EmailDispatchService(
-                new NotificationProperties(null, null, null, null, null),
+                new NotificationProperties(null, null, null, null, null, null),
                 (JavaMailSender) null
         );
         ClaimNotificationConsumer consumer = new ClaimNotificationConsumer(emailService, objectMapper);

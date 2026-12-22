@@ -43,6 +43,23 @@ class ProdProfilePropertiesTest {
                     assertThat(context.getEnvironment().getProperty("springdoc.swagger-ui.enabled", Boolean.class))
                             .isFalse();
 
+                    assertThat(context.getEnvironment().getProperty("spring.mail.host"))
+                            .isEqualTo("smtp.gmail.com");
+                    assertThat(context.getEnvironment().getProperty("spring.mail.port", Integer.class))
+                            .isEqualTo(587);
+                    assertThat(context.getEnvironment().getProperty("spring.mail.properties.mail.smtp.auth", Boolean.class))
+                            .isTrue();
+                    assertThat(context.getEnvironment().getProperty("spring.mail.properties.mail.smtp.starttls.enable", Boolean.class))
+                            .isTrue();
+                    assertThat(context.getEnvironment().getProperty("spring.mail.properties.mail.smtp.starttls.required", Boolean.class))
+                            .isTrue();
+                    assertThat(context.getEnvironment().getProperty("spring.mail.properties.mail.smtp.connectiontimeout", Integer.class))
+                            .isEqualTo(5000);
+                    assertThat(context.getEnvironment().getProperty("spring.mail.properties.mail.smtp.timeout", Integer.class))
+                            .isEqualTo(3000);
+                    assertThat(context.getEnvironment().getProperty("spring.mail.properties.mail.smtp.writetimeout", Integer.class))
+                            .isEqualTo(5000);
+
                     JwtProperties jwt = context.getBean(JwtProperties.class);
                     DocumentStorageProperties storage = context.getBean(DocumentStorageProperties.class);
                     NotificationProperties notifications = context.getBean(NotificationProperties.class);

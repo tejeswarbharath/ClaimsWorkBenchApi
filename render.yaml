@@ -80,11 +80,11 @@ services:
       - key: NOTIFICATIONS_OUTBOX_RELAY_ENABLED
         value: "true"
 
-      # Outbound Email / SMTP (set NOTIFICATIONS_MAIL_ENABLED=true when SMTP relay is configured)
+      # Outbound Email / SMTP (Option A: set MAIL_USERNAME & Gmail App Password MAIL_PASSWORD in Render)
       - key: NOTIFICATIONS_MAIL_ENABLED
-        value: "false"
+        value: "true"
       - key: MAIL_HOST
-        sync: false
+        value: smtp.gmail.com
       - key: MAIL_PORT
         value: "587"
       - key: MAIL_USERNAME
@@ -97,6 +97,15 @@ services:
         value: "true"
       - key: MAIL_SMTP_STARTTLS_REQUIRED
         value: "true"
+      - key: MAIL_SMTP_SSL_ENABLE
+        value: "false"
+      - key: MAIL_SMTP_CONNECTION_TIMEOUT_MS
+        value: "5000"
+      - key: MAIL_SMTP_READ_TIMEOUT_MS
+        value: "3000"
+      - key: MAIL_SMTP_WRITE_TIMEOUT_MS
+        value: "5000"
+      # Leaving NOTIFICATIONS_MAIL_FROM at the .local default automatically reuses MAIL_USERNAME
       - key: NOTIFICATIONS_MAIL_FROM
         value: noreply@protectyou-insurance.local
       - key: NOTIFICATIONS_MAIL_REPLY_TO

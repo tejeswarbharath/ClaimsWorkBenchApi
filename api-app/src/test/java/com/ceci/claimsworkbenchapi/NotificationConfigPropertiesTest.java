@@ -63,7 +63,11 @@ class NotificationConfigPropertiesTest {
     @Test
     void shouldBindTestProfileWithKafkaAndMailDisabled() {
         contextRunner
-                .withPropertyValues("spring.profiles.active=test")
+                .withPropertyValues(
+                        "spring.profiles.active=test",
+                        "MAIL_HOST=smtp.gmail.com",
+                        "MAIL_PORT=587"
+                )
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     NotificationProperties props = context.getBean(NotificationProperties.class);
@@ -73,10 +77,43 @@ class NotificationConfigPropertiesTest {
                     assertThat(props.kafka().dltTopic()).isEqualTo("claims.notifications.test.dlt");
                     assertThat(props.kafka().consumerMaxRetries()).isEqualTo(2);
                     assertThat(props.mail().enabled()).isFalse();
+                    assertThat(context.getEnvironment().getProperty("spring.mail.host")).isEqualTo("localhost");
+                    assertThat(context.getEnvironment().getProperty("spring.mail.port", Integer.class)).isEqualTo(1025);
+                    assertThat(context.getEnvironment().getProperty("spring.mail.properties.mail.smtp.auth", Boolean.class)).isFalse();
                     assertThat(context.getEnvironment().getProperty("spring.kafka.listener.auto-startup", Boolean.class))
                             .isFalse();
                     assertThat(props.outbox().enabled()).isFalse();
                     assertThat(props.outbox().relayEnabled()).isFalse();
+                });
+    }
+
+    @Test
+    void shouldAllowOptionAGmailSmtpOverridesInLocalProfile() {
+        contextRunner
+                .withPropertyValues(
+                        "spring.profiles.active=local",
+                        "MAIL_HOST=smtp.gmail.com",
+                        "MAIL_PORT=587",
+                        "MAIL_USERNAME=tejeswarbharath@gmail.com",
+                        "MAIL_SMTP_AUTH=true",
+                        "MAIL_SMTP_STARTTLS=true",
+                        "MAIL_SMTP_STARTTLS_REQUIRED=true",
+                        "MAIL_SMTP_CONNECTION_TIMEOUT_MS=5000",
+                        "MAIL_SMTP_READ_TIMEOUT_MS=3000",
+                        "MAIL_SMTP_WRITE_TIMEOUT_MS=5000"
+                )
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    var env = context.getEnvironment();
+                    assertThat(env.getProperty("spring.mail.host")).isEqualTo("smtp.gmail.com");
+                    assertThat(env.getProperty("spring.mail.port", Integer.class)).isEqualTo(587);
+                    assertThat(env.getProperty("spring.mail.username")).isEqualTo("tejeswarbharath@gmail.com");
+                    assertThat(env.getProperty("spring.mail.properties.mail.smtp.auth", Boolean.class)).isTrue();
+                    assertThat(env.getProperty("spring.mail.properties.mail.smtp.starttls.enable", Boolean.class)).isTrue();
+                    assertThat(env.getProperty("spring.mail.properties.mail.smtp.starttls.required", Boolean.class)).isTrue();
+                    assertThat(env.getProperty("spring.mail.properties.mail.smtp.connectiontimeout", Integer.class)).isEqualTo(5000);
+                    assertThat(env.getProperty("spring.mail.properties.mail.smtp.timeout", Integer.class)).isEqualTo(3000);
+                    assertThat(env.getProperty("spring.mail.properties.mail.smtp.writetimeout", Integer.class)).isEqualTo(5000);
                 });
     }
 

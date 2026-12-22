@@ -9,11 +9,13 @@ import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.listener.CommonErrorHandler;
@@ -118,6 +120,43 @@ public class NotificationConfig {
         );
         errorHandler.setCommitRecovered(true);
         return errorHandler;
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "app.notifications.mail.enabled", havingValue = "true")
+    public InitializingBean mailConfigurationValidator(Environment env, NotificationProperties properties) {
+        return () -> validateMailConfiguration(env, properties);
+    }
+
+    static void validateMailConfiguration(Environment env, NotificationProperties properties) {
+        String host = env.getProperty("spring.mail.host", "localhost");
+        int port = env.getProperty("spring.mail.port", Integer.class, 1025);
+        boolean auth = Boolean.parseBoolean(env.getProperty("spring.mail.properties.mail.smtp.auth", "false"));
+        boolean starttls = Boolean.parseBoolean(
+                env.getProperty("spring.mail.properties.mail.smtp.starttls.enable", "false")
+        );
+        String username = env.getProperty("spring.mail.username", "");
+        String password = env.getProperty("spring.mail.password", "");
+
+        if (auth && (username.isBlank() || password.isBlank())) {
+            log.warn(
+                    "Outbound mail is enabled (host={}:{}, auth=true) but MAIL_USERNAME or MAIL_PASSWORD is blank; emails will retry/fail until SMTP credentials are supplied.",
+                    host,
+                    port
+            );
+        }
+        if ("smtp.gmail.com".equalsIgnoreCase(host) && (!auth || !starttls || port == 1025)) {
+            log.warn(
+                    "Gmail SMTP host configured (host={}, port={}, auth={}, starttls={}); recommended Option A settings are MAIL_PORT=587, MAIL_SMTP_AUTH=true, MAIL_SMTP_STARTTLS=true.",
+                    host,
+                    port,
+                    auth,
+                    starttls
+            );
+        }
+        if (properties.mail().enabled() && log.isDebugEnabled()) {
+            log.debug("Mail configuration validated for host={}:{} auth={} starttls={}", host, port, auth, starttls);
+        }
     }
 
     @Configuration

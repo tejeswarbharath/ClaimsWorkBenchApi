@@ -31,9 +31,25 @@ spring:
       auto-startup: ${NOTIFICATIONS_KAFKA_ENABLED:true}
       missing-topics-fatal: false
 
+  # Default local profile routes email to Mailpit (localhost:1025).
+  # Override with Option A MAIL_* env vars (smtp.gmail.com:587, auth/starttls true) for real delivery.
   mail:
     host: ${MAIL_HOST:localhost}
     port: ${MAIL_PORT:1025}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail:
+        smtp:
+          auth: ${MAIL_SMTP_AUTH:false}
+          connectiontimeout: ${MAIL_SMTP_CONNECTION_TIMEOUT_MS:5000}
+          timeout: ${MAIL_SMTP_READ_TIMEOUT_MS:5000}
+          writetimeout: ${MAIL_SMTP_WRITE_TIMEOUT_MS:5000}
+          starttls:
+            enable: ${MAIL_SMTP_STARTTLS:false}
+            required: ${MAIL_SMTP_STARTTLS_REQUIRED:false}
+          ssl:
+            enable: ${MAIL_SMTP_SSL_ENABLE:false}
 
 management:
   endpoints:
@@ -69,8 +85,10 @@ app:
       mode: ${DOCUMENT_STORAGE_MODE:local}
       local-root-dir: ${DOCUMENT_LOCAL_DIR:./data/claim-documents}
       gcs-bucket: ${DOCUMENT_GCS_BUCKET:protectyou-claims-documents}
-      gcs-prefix: claims
+      gcs-prefix: ${DOCUMENT_GCS_PREFIX:claims}
       max-file-size-bytes: 10485760
+      gcs-api-base-url: ${DOCUMENT_GCS_API_BASE_URL:https://storage.googleapis.com}
+      gcs-access-token: ${DOCUMENT_GCS_ACCESS_TOKEN:}
       gcs-connect-timeout-ms: ${DOCUMENT_GCS_CONNECT_TIMEOUT_MS:3000}
       gcs-read-timeout-ms: ${DOCUMENT_GCS_READ_TIMEOUT_MS:10000}
   notifications:

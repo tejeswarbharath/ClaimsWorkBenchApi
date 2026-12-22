@@ -87,6 +87,24 @@ class NotificationConditionalBeansTest {
                     assertThat(context).hasSingleBean(CommonErrorHandler.class);
                     assertThat(context.getBean(ClaimNotificationPort.class))
                             .isInstanceOf(OutboxClaimNotificationPublisher.class);
+                    assertThat(context).doesNotHaveBean("mailConfigurationValidator");
+                });
+    }
+
+    @Test
+    void registersMailConfigurationValidatorOnlyWhenMailDispatchEnabled() {
+        contextRunner
+                .withPropertyValues(
+                        "app.notifications.mail.enabled=true",
+                        "spring.mail.host=smtp.gmail.com",
+                        "spring.mail.port=587",
+                        "spring.mail.username=claims@example.com",
+                        "spring.mail.properties.mail.smtp.auth=true",
+                        "spring.mail.properties.mail.smtp.starttls.enable=true"
+                )
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasBean("mailConfigurationValidator");
                 });
     }
 

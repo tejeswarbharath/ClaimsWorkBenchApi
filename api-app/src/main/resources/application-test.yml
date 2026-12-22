@@ -23,6 +23,24 @@ spring:
     listener:
       auto-startup: false
 
+  mail:
+    host: localhost
+    port: 1025
+    username: ""
+    password: ""
+    properties:
+      mail:
+        smtp:
+          auth: false
+          connectiontimeout: 5000
+          timeout: 5000
+          writetimeout: 5000
+          starttls:
+            enable: false
+            required: false
+          ssl:
+            enable: false
+
 management:
   endpoints:
     web:

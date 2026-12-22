@@ -29,6 +29,24 @@ spring:
     user: ${FLYWAY_DB_USERNAME:${DB_USERNAME}}
     password: ${FLYWAY_DB_PASSWORD:${DB_PASSWORD}}
 
+  mail:
+    host: ${MAIL_HOST:smtp.gmail.com}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail:
+        smtp:
+          auth: ${MAIL_SMTP_AUTH:true}
+          connectiontimeout: ${MAIL_SMTP_CONNECTION_TIMEOUT_MS:5000}
+          timeout: ${MAIL_SMTP_READ_TIMEOUT_MS:3000}
+          writetimeout: ${MAIL_SMTP_WRITE_TIMEOUT_MS:5000}
+          starttls:
+            enable: ${MAIL_SMTP_STARTTLS:true}
+            required: ${MAIL_SMTP_STARTTLS_REQUIRED:true}
+          ssl:
+            enable: ${MAIL_SMTP_SSL_ENABLE:false}
+
 management:
   endpoints:
     web:

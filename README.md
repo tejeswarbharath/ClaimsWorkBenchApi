@@ -24,17 +24,17 @@ Each domain module follows a consistent internal package layout: `config`, `cont
 
 ---
 
-## Local Infrastructure (`docker-compose.yml`)
+## Local Infrastructure (`docker-compose.yml` + Local PostgreSQL)
 
-The local stack in `ClaimsWorkBenchApi/docker-compose.yml` provisions:
+The local Docker stack in `ClaimsWorkBenchApi/docker-compose.yml` provisions Kafka and Mailpit, while PostgreSQL runs natively on your machine (managed via pgAdmin) locally and on **NeonDB** in production:
 
-| Service | Purpose | Local Endpoint / Credentials |
+| Dependency | Purpose | Local Endpoint / Credentials |
 | --- | --- | --- |
-| `postgres` (`postgres:17-alpine`) | Primary relational database | `localhost:5432` / DB: `claims_workbench`, User: `claims_user`, Password: `claims_pass` |
-| `kafka` (`apache/kafka:3.9.0`, KRaft) | Event streaming (single-node, no Zookeeper) | Host bootstrap: `localhost:9092` (container network: `kafka:19092`) |
+| Local PostgreSQL (pgAdmin) | Primary relational database | `localhost:5432` / DB: `claims_workbench` (default user: `claims_user`, password: `claims_pass`; override via `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`) |
+| `kafka` (`apache/kafka:3.8.0`, KRaft) | Event streaming (single-node, no Zookeeper) | Host bootstrap: `localhost:9092` |
 | `mailpit` (`axllent/mailpit:latest`) | Local SMTP sink & email inspection UI | SMTP: `localhost:1025`, Web UI: `http://localhost:8025` |
 
-### Start & Stop Local Dependencies
+### Start & Stop Local Docker Services (Kafka & Mailpit)
 
 Run from inside `ClaimsWorkBenchApi/`:
 
@@ -42,28 +42,19 @@ Run from inside `ClaimsWorkBenchApi/`:
 docker compose up -d
 ```
 
-Check container health:
+Check container status:
 
 ```bash
 docker compose ps
 ```
 
-Stop containers (keep Postgres volume):
+Stop containers:
 
 ```bash
 docker compose down
 ```
 
-Stop containers and reset database volume:
-
-```bash
-docker compose down -v
-```
-
-> **Note for test profile (`application-test.yml`):** By default, the `test` profile connects to `jdbc:postgresql://localhost:5432/claims_workbench_test` (overridable via `TEST_DB_URL`). Create the test database once in the running Postgres container if running tests against it:
-> ```bash
-> docker exec -it claims-workbench-postgres psql -U claims_user -d claims_workbench -c "CREATE DATABASE claims_workbench_test;"
-> ```
+> **Note for local PostgreSQL (pgAdmin) & test profile (`application-test.yml`):** Create `claims_workbench` (and `claims_workbench_test` if running `ClaimsWorkBenchApiApplicationTests`) in your local PostgreSQL instance via pgAdmin or `psql`. If you use a different role such as `postgres` instead of `claims_user`, export `DB_USERNAME` / `DB_PASSWORD` (and `TEST_DB_USERNAME` / `TEST_DB_PASSWORD` for full integration tests).
 
 ---
 
@@ -72,8 +63,9 @@ docker compose down -v
 | File | Purpose | Key Settings |
 | --- | --- | --- |
 | `api-app/src/main/resources/application.yml` | Base config with env var defaults | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `ddl-auto: validate`, Flyway (`classpath:db/migration`), `app.security.jwt.*` (`JWT_SECRET`, `JWT_EXPIRATION_MINUTES`, `JWT_ISSUER`), `app.cors.allowed-origins`, `app.auth.seed-dummy-users: true`, Actuator (`health,info`), OpenAPI paths |
-| `api-app/src/main/resources/application-local.yml` | Local development (`local`) | Formatted SQL logging, `health.show-details: always`, Swagger UI enabled, local CORS (`localhost:4200`, `127.0.0.1:4200`), `app.auth.seed-dummy-users: true` |
-| `api-app/src/main/resources/application-test.yml` | Automated tests (`test`) | `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD`, Swagger UI disabled, test JWT settings, `app.auth.seed-dummy-users: false` |
+| `api-app/src/main/resources/application-local.yml` | Local development (`local`) | Connects to local PostgreSQL (`localhost:5432/claims_workbench`), local Kafka (`localhost:9092`), Mailpit (`localhost:1025`), local document storage, Swagger UI enabled, local CORS (`localhost:4200`, `127.0.0.1:4200`), `app.auth.seed-dummy-users: true` |
+| `api-app/src/main/resources/application-prod.yml` | Production (`prod`, NeonDB Postgres) | Requires `DB_URL` (e.g., `jdbc:postgresql://<neon-host>/claims_workbench?sslmode=require&prepareThreshold=0`), `DB_USERNAME`, `DB_PASSWORD`, and `JWT_SECRET`; supports optional `FLYWAY_DB_URL` (direct non-pooler Neon endpoint for migrations), Neon-tuned Hikari timeouts, GCS document storage default, `seed-dummy-users: false`, Swagger UI disabled |
+| `api-app/src/main/resources/application-test.yml` | Automated tests (`test`) | `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD`, Swagger UI disabled, Kafka/mail disabled, test JWT settings, `app.auth.seed-dummy-users: false` |
 
 ---
 

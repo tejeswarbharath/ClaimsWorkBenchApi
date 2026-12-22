@@ -1,8 +1,8 @@
 spring:
   datasource:
     url: ${TEST_DB_URL:jdbc:postgresql://localhost:5432/claims_workbench_test}
-    username: ${TEST_DB_USERNAME:claims_user}
-    password: ${TEST_DB_PASSWORD:claims_pass}
+    username: ${TEST_DB_USERNAME:postgres}
+    password: ${TEST_DB_PASSWORD:test}
     driver-class-name: org.postgresql.Driver
 
   jpa:
@@ -12,6 +12,12 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+
+  kafka:
+    admin:
+      auto-create: false
+    listener:
+      auto-startup: false
 
 management:
   endpoints:
@@ -48,3 +54,15 @@ app:
       gcs-bucket: protectyou-claims-documents-test
       gcs-prefix: claims
       max-file-size-bytes: 10485760
+  notifications:
+    kafka:
+      enabled: false
+      topic: claims.notifications.test
+      consumer-group-id: claims-workbench-notifications-test
+    mail:
+      enabled: false
+      from: noreply@protectyou-insurance.local
+      reply-to: ""
+    app-base-url: http://localhost:4200
+    finance-recipient-email: finance@protectyou-insurance.local
+    finance-recipient-name: ProtectYou Finance Team

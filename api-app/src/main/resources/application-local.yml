@@ -17,6 +17,18 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    admin:
+      auto-create: ${NOTIFICATIONS_KAFKA_ENABLED:true}
+    listener:
+      auto-startup: ${NOTIFICATIONS_KAFKA_ENABLED:true}
+      missing-topics-fatal: false
+
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+
 management:
   endpoints:
     web:
@@ -53,3 +65,15 @@ app:
       gcs-bucket: ${DOCUMENT_GCS_BUCKET:protectyou-claims-documents}
       gcs-prefix: claims
       max-file-size-bytes: 10485760
+  notifications:
+    kafka:
+      enabled: ${NOTIFICATIONS_KAFKA_ENABLED:true}
+      topic: ${NOTIFICATIONS_KAFKA_TOPIC:claims.notifications}
+      consumer-group-id: ${NOTIFICATIONS_KAFKA_CONSUMER_GROUP:claims-workbench-notifications}
+    mail:
+      enabled: ${NOTIFICATIONS_MAIL_ENABLED:true}
+      from: ${NOTIFICATIONS_MAIL_FROM:noreply@protectyou-insurance.local}
+      reply-to: ${NOTIFICATIONS_MAIL_REPLY_TO:claims-support@protectyou-insurance.local}
+    app-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:4200}
+    finance-recipient-email: ${FINANCE_NOTIFICATION_EMAIL:finance@protectyou-insurance.local}
+    finance-recipient-name: ${FINANCE_NOTIFICATION_NAME:ProtectYou Finance Team}

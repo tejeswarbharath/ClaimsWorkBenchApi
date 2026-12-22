@@ -1,0 +1,63 @@
+package com.ceci.claimsworkbenchapi;
+
+import com.ceci.claimsworkbenchapi.auth.config.JwtProperties;
+import com.ceci.claimsworkbenchapi.documents.config.DocumentStorageProperties;
+import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Configuration;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class ProdProfilePropertiesTest {
+
+    private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
+            .withInitializer(new ConfigDataApplicationContextInitializer())
+            .withUserConfiguration(ProdPropertiesConfig.class);
+
+    @Test
+    void shouldBindNeonDbDatasourceHikariFlywayAndProdDefaults() {
+        contextRunner
+                .withPropertyValues(
+                        "spring.profiles.active=prod",
+                        "DB_URL=jdbc:postgresql://ep-demo-pooler.us-east-2.aws.neon.tech/claims_workbench?sslmode=require&prepareThreshold=0",
+                        "DB_USERNAME=neondb_owner",
+                        "DB_PASSWORD=super-secret-neon-pass",
+                        "FLYWAY_DB_URL=jdbc:postgresql://ep-demo.us-east-2.aws.neon.tech/claims_workbench?sslmode=require",
+                        "JWT_SECRET=prod-jwt-secret-key-at-least-32-characters-long"
+                )
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+
+                    assertThat(context.getEnvironment().getProperty("spring.datasource.url"))
+                            .isEqualTo("jdbc:postgresql://ep-demo-pooler.us-east-2.aws.neon.tech/claims_workbench?sslmode=require&prepareThreshold=0");
+                    assertThat(context.getEnvironment().getProperty("spring.flyway.url"))
+                            .isEqualTo("jdbc:postgresql://ep-demo.us-east-2.aws.neon.tech/claims_workbench?sslmode=require");
+                    assertThat(context.getEnvironment().getProperty("spring.datasource.hikari.max-lifetime", Long.class))
+                            .isEqualTo(300000L);
+                    assertThat(context.getEnvironment().getProperty("app.auth.seed-dummy-users", Boolean.class))
+                            .isFalse();
+                    assertThat(context.getEnvironment().getProperty("springdoc.swagger-ui.enabled", Boolean.class))
+                            .isFalse();
+
+                    JwtProperties jwt = context.getBean(JwtProperties.class);
+                    DocumentStorageProperties storage = context.getBean(DocumentStorageProperties.class);
+                    NotificationProperties notifications = context.getBean(NotificationProperties.class);
+
+                    assertThat(jwt.secret()).hasSizeGreaterThanOrEqualTo(32);
+                    assertThat(storage.mode()).isEqualTo(DocumentStorageProperties.StorageMode.GCS);
+                    assertThat(notifications.kafka().enabled()).isFalse();
+                });
+    }
+
+    @Configuration
+    @EnableConfigurationProperties({
+            JwtProperties.class,
+            DocumentStorageProperties.class,
+            NotificationProperties.class
+    })
+    static class ProdPropertiesConfig {
+    }
+}

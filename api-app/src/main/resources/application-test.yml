@@ -29,3 +29,15 @@ springdoc:
   swagger-ui:
     enabled: false
     path: /swagger-ui.html
+
+app:
+  security:
+    jwt:
+      secret: ${TEST_JWT_SECRET:protectyou-claims-workbench-test-jwt-secret-key-2026-min32}
+      expiration-minutes: ${TEST_JWT_EXPIRATION_MINUTES:60}
+      issuer: ${TEST_JWT_ISSUER:claims-workbench-api-test}
+  cors:
+    allowed-origins:
+      - http://localhost:4200
+  auth:
+    seed-dummy-users: false

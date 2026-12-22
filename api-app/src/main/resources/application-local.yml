@@ -33,3 +33,16 @@ springdoc:
   swagger-ui:
     enabled: true
     path: /swagger-ui.html
+
+app:
+  security:
+    jwt:
+      secret: ${JWT_SECRET:protectyou-claims-workbench-local-jwt-secret-key-2026-change-me}
+      expiration-minutes: ${JWT_EXPIRATION_MINUTES:480}
+      issuer: ${JWT_ISSUER:claims-workbench-api}
+  cors:
+    allowed-origins:
+      - http://localhost:4200
+      - http://127.0.0.1:4200
+  auth:
+    seed-dummy-users: true

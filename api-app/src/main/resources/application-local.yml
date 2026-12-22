@@ -99,6 +99,23 @@ app:
     app-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:4200}
     finance-recipient-email: ${FINANCE_NOTIFICATION_EMAIL:finance@protectyou-insurance.local}
     finance-recipient-name: ${FINANCE_NOTIFICATION_NAME:ProtectYou Finance Team}
+  cache:
+    enabled: ${CACHE_ENABLED:true}
+    claims-detail:
+      maximum-size: 1000
+      ttl: 60s
+    claims-summary:
+      maximum-size: 500
+      ttl: 30s
+    claims-list:
+      maximum-size: 1000
+      ttl: 30s
+    documents-list:
+      maximum-size: 1000
+      ttl: 60s
+    workflow-events:
+      maximum-size: 1000
+      ttl: 60s
 
 resilience4j:
   bulkhead:

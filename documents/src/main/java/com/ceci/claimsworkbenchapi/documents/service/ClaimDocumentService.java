@@ -6,6 +6,7 @@ import com.ceci.claimsworkbenchapi.auth.repository.UserAccountRepository;
 import com.ceci.claimsworkbenchapi.auth.service.CurrentUserProvider;
 import com.ceci.claimsworkbenchapi.claims.entity.Claim;
 import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
+import com.ceci.claimsworkbenchapi.common.cache.OwnerScopedCacheEvictor;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
 import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
@@ -91,6 +92,8 @@ public class ClaimDocumentService {
     private final CircuitBreaker storageCircuitBreaker;
     private final Bulkhead storageBulkhead;
     private final Counter storageFallbackCounter;
+    private final DocumentReadCacheService documentReadCacheService;
+    private final OwnerScopedCacheEvictor cacheEvictor;
 
     @Autowired
     public ClaimDocumentService(
@@ -104,7 +107,9 @@ public class ClaimDocumentService {
             ObjectProvider<PlatformTransactionManager> transactionManagerProvider,
             ObjectProvider<CircuitBreakerRegistry> circuitBreakerRegistryProvider,
             ObjectProvider<BulkheadRegistry> bulkheadRegistryProvider,
-            ObjectProvider<MeterRegistry> meterRegistryProvider
+            ObjectProvider<MeterRegistry> meterRegistryProvider,
+            ObjectProvider<DocumentReadCacheService> documentReadCacheServiceProvider,
+            ObjectProvider<OwnerScopedCacheEvictor> cacheEvictorProvider
     ) {
         this(
                 claimRepository,
@@ -118,7 +123,13 @@ public class ClaimDocumentService {
                 createReadTx(transactionManagerProvider.getIfAvailable()),
                 circuitBreakerRegistryProvider.getIfAvailable(ClaimDocumentService::createDefaultCircuitBreakerRegistry),
                 bulkheadRegistryProvider.getIfAvailable(BulkheadRegistry::ofDefaults),
-                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new)
+                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new),
+                documentReadCacheServiceProvider.getIfAvailable(
+                        () -> new DocumentReadCacheService(claimRepository, claimDocumentRepository, claimDocumentMapper)
+                ),
+                cacheEvictorProvider.getIfAvailable(
+                        () -> new OwnerScopedCacheEvictor(null, meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new))
+                )
         );
     }
 
@@ -188,6 +199,40 @@ public class ClaimDocumentService {
             BulkheadRegistry bulkheadRegistry,
             MeterRegistry meterRegistry
     ) {
+        this(
+                claimRepository,
+                claimDocumentRepository,
+                userAccountRepository,
+                documentStoragePort,
+                properties,
+                claimDocumentMapper,
+                currentUserProvider,
+                writeTransactionOperations,
+                readTransactionOperations,
+                circuitBreakerRegistry,
+                bulkheadRegistry,
+                meterRegistry,
+                new DocumentReadCacheService(claimRepository, claimDocumentRepository, claimDocumentMapper),
+                new OwnerScopedCacheEvictor(null, meterRegistry)
+        );
+    }
+
+    public ClaimDocumentService(
+            ClaimRepository claimRepository,
+            ClaimDocumentRepository claimDocumentRepository,
+            UserAccountRepository userAccountRepository,
+            DocumentStoragePort documentStoragePort,
+            DocumentStorageProperties properties,
+            ClaimDocumentMapper claimDocumentMapper,
+            CurrentUserProvider currentUserProvider,
+            TransactionOperations writeTransactionOperations,
+            TransactionOperations readTransactionOperations,
+            CircuitBreakerRegistry circuitBreakerRegistry,
+            BulkheadRegistry bulkheadRegistry,
+            MeterRegistry meterRegistry,
+            DocumentReadCacheService documentReadCacheService,
+            OwnerScopedCacheEvictor cacheEvictor
+    ) {
         this.claimRepository = Objects.requireNonNull(claimRepository);
         this.claimDocumentRepository = Objects.requireNonNull(claimDocumentRepository);
         this.userAccountRepository = Objects.requireNonNull(userAccountRepository);
@@ -200,6 +245,8 @@ public class ClaimDocumentService {
         CircuitBreakerRegistry cbRegistry = Objects.requireNonNull(circuitBreakerRegistry);
         BulkheadRegistry bhRegistry = Objects.requireNonNull(bulkheadRegistry);
         MeterRegistry registry = Objects.requireNonNull(meterRegistry);
+        this.documentReadCacheService = Objects.requireNonNull(documentReadCacheService);
+        this.cacheEvictor = Objects.requireNonNull(cacheEvictor);
 
         this.storageCircuitBreaker = cbRegistry.circuitBreaker(RESILIENCE_INSTANCE);
         this.storageBulkhead = bhRegistry.bulkhead(RESILIENCE_INSTANCE);
@@ -241,8 +288,9 @@ public class ClaimDocumentService {
                 )
         );
 
+        ClaimDocumentDto result;
         try {
-            return Objects.requireNonNull(writeTransactionOperations.execute(status -> {
+            result = Objects.requireNonNull(writeTransactionOperations.execute(status -> {
                 Claim ownedClaim = requireOwnedClaim(claimId, currentUser.id());
                 UserAccount uploader = requireUploader(currentUser.id());
 
@@ -263,18 +311,14 @@ public class ClaimDocumentService {
             deleteQuietly(stored.storageUri());
             throw ex;
         }
+        cacheEvictor.evictOnDocumentMutation(currentUser.id(), claimId);
+        return result;
     }
 
     @Transactional(readOnly = true)
     public List<ClaimDocumentDto> listDocuments(UUID claimId) {
         AuthenticatedUser currentUser = currentUserProvider.getCurrentUser();
-        requireOwnedClaim(claimId, currentUser.id());
-
-        return claimDocumentRepository
-                .findByClaimIdAndClaimOwnerUserIdOrderByUploadedAtDesc(claimId, currentUser.id())
-                .stream()
-                .map(claimDocumentMapper::toDto)
-                .toList();
+        return documentReadCacheService.listDocuments(currentUser, claimId);
     }
 
     public ClaimDocumentDownload downloadDocument(UUID claimId, UUID documentId) {

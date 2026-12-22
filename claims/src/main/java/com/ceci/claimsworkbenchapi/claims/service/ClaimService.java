@@ -9,40 +9,38 @@ import com.ceci.claimsworkbenchapi.claims.dto.ClaimDetailResponse;
 import com.ceci.claimsworkbenchapi.claims.dto.ClaimSummaryItemDto;
 import com.ceci.claimsworkbenchapi.claims.dto.ClaimUpsertRequest;
 import com.ceci.claimsworkbenchapi.claims.dto.DashboardSummaryResponse;
-import com.ceci.claimsworkbenchapi.claims.dto.MarketExposureDto;
 import com.ceci.claimsworkbenchapi.claims.entity.Claim;
-import com.ceci.claimsworkbenchapi.claims.entity.ClaimStatus;
 import com.ceci.claimsworkbenchapi.claims.entity.Claimant;
 import com.ceci.claimsworkbenchapi.claims.entity.ClaimingAsset;
+import com.ceci.claimsworkbenchapi.claims.entity.ClaimStatus;
 import com.ceci.claimsworkbenchapi.claims.entity.Market;
 import com.ceci.claimsworkbenchapi.claims.entity.MarketReference;
 import com.ceci.claimsworkbenchapi.claims.entity.Policy;
 import com.ceci.claimsworkbenchapi.claims.mapper.ClaimMapper;
-import com.ceci.claimsworkbenchapi.claims.repository.ClaimAggregateProjection;
 import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
-import com.ceci.claimsworkbenchapi.claims.repository.ClaimSpecifications;
 import com.ceci.claimsworkbenchapi.claims.repository.MarketReferenceRepository;
+import com.ceci.claimsworkbenchapi.common.cache.OwnerClaimListCacheKey;
+import com.ceci.claimsworkbenchapi.common.cache.OwnerScopedCacheEvictor;
 import com.ceci.claimsworkbenchapi.common.dto.PagedResponse;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
 import com.ceci.claimsworkbenchapi.common.exception.ConflictException;
 import com.ceci.claimsworkbenchapi.common.exception.ForbiddenOperationException;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
 import com.ceci.claimsworkbenchapi.common.exception.UnauthorizedException;
-import lombok.RequiredArgsConstructor;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.jpa.domain.Specification;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.math.BigDecimal;
 import java.time.Instant;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -51,7 +49,6 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 public class ClaimService {
 
     private static final int MAX_PAGE_SIZE = 100;
@@ -80,6 +77,75 @@ public class ClaimService {
     private final ClaimMapper claimMapper;
     private final CurrentUserProvider currentUserProvider;
     private final ApplicationEventPublisher applicationEventPublisher;
+    private final ClaimReadCacheService claimReadCacheService;
+    private final OwnerScopedCacheEvictor cacheEvictor;
+
+    @Autowired
+    public ClaimService(
+            ClaimRepository claimRepository,
+            UserAccountRepository userAccountRepository,
+            MarketReferenceRepository marketReferenceRepository,
+            ClaimMapper claimMapper,
+            CurrentUserProvider currentUserProvider,
+            ApplicationEventPublisher applicationEventPublisher,
+            ObjectProvider<ClaimReadCacheService> claimReadCacheServiceProvider,
+            ObjectProvider<OwnerScopedCacheEvictor> cacheEvictorProvider
+    ) {
+        this(
+                claimRepository,
+                userAccountRepository,
+                marketReferenceRepository,
+                claimMapper,
+                currentUserProvider,
+                applicationEventPublisher,
+                claimReadCacheServiceProvider.getIfAvailable(
+                        () -> new ClaimReadCacheService(claimRepository, claimMapper)
+                ),
+                cacheEvictorProvider.getIfAvailable(
+                        () -> new OwnerScopedCacheEvictor(null, new SimpleMeterRegistry())
+                )
+        );
+    }
+
+    public ClaimService(
+            ClaimRepository claimRepository,
+            UserAccountRepository userAccountRepository,
+            MarketReferenceRepository marketReferenceRepository,
+            ClaimMapper claimMapper,
+            CurrentUserProvider currentUserProvider,
+            ApplicationEventPublisher applicationEventPublisher
+    ) {
+        this(
+                claimRepository,
+                userAccountRepository,
+                marketReferenceRepository,
+                claimMapper,
+                currentUserProvider,
+                applicationEventPublisher,
+                new ClaimReadCacheService(claimRepository, claimMapper),
+                new OwnerScopedCacheEvictor(null, new SimpleMeterRegistry())
+        );
+    }
+
+    public ClaimService(
+            ClaimRepository claimRepository,
+            UserAccountRepository userAccountRepository,
+            MarketReferenceRepository marketReferenceRepository,
+            ClaimMapper claimMapper,
+            CurrentUserProvider currentUserProvider,
+            ApplicationEventPublisher applicationEventPublisher,
+            ClaimReadCacheService claimReadCacheService,
+            OwnerScopedCacheEvictor cacheEvictor
+    ) {
+        this.claimRepository = Objects.requireNonNull(claimRepository);
+        this.userAccountRepository = Objects.requireNonNull(userAccountRepository);
+        this.marketReferenceRepository = Objects.requireNonNull(marketReferenceRepository);
+        this.claimMapper = Objects.requireNonNull(claimMapper);
+        this.currentUserProvider = Objects.requireNonNull(currentUserProvider);
+        this.applicationEventPublisher = Objects.requireNonNull(applicationEventPublisher);
+        this.claimReadCacheService = Objects.requireNonNull(claimReadCacheService);
+        this.cacheEvictor = Objects.requireNonNull(cacheEvictor);
+    }
 
     @Transactional
     public ClaimDetailResponse createClaim(ClaimUpsertRequest request) {
@@ -96,6 +162,7 @@ public class ClaimService {
         applicationEventPublisher.publishEvent(
                 new ClaimCreatedDomainEvent(saved.getId(), currentUser.id(), "Claim submitted")
         );
+        evictAfterCommit(currentUser.id(), saved.getId());
 
         return claimMapper.toDetailResponse(saved, currentUser);
     }
@@ -103,8 +170,7 @@ public class ClaimService {
     @Transactional(readOnly = true)
     public ClaimDetailResponse getClaim(UUID claimId) {
         AuthenticatedUser currentUser = currentUserProvider.getCurrentUser();
-        Claim claim = findOwnedClaim(claimId, currentUser.id());
-        return claimMapper.toDetailResponse(claim, currentUser);
+        return claimReadCacheService.getClaimDetail(currentUser, claimId);
     }
 
     @Transactional(readOnly = true)
@@ -119,68 +185,32 @@ public class ClaimService {
         AuthenticatedUser currentUser = currentUserProvider.getCurrentUser();
         Pageable sanitizedPageable = sanitizePageable(pageable);
 
-        Specification<Claim> specification = ClaimSpecifications.withFilters(
+        OwnerClaimListCacheKey cacheKey = new OwnerClaimListCacheKey(
                 currentUser.id(),
+                search,
+                status != null ? status.name() : null,
+                market != null ? market.name() : null,
+                asset != null ? asset.name() : null,
+                adjuster,
+                sanitizedPageable.getPageNumber(),
+                sanitizedPageable.getPageSize(),
+                sanitizedPageable.getSort().toString()
+        );
+        return claimReadCacheService.listClaims(
+                cacheKey,
                 search,
                 status,
                 market,
                 asset,
-                adjuster
+                adjuster,
+                sanitizedPageable
         );
-        Page<Claim> page = claimRepository.findAll(specification, sanitizedPageable);
-        return claimMapper.toPagedResponse(page);
     }
 
     @Transactional(readOnly = true)
     public DashboardSummaryResponse getDashboardSummary() {
         AuthenticatedUser currentUser = currentUserProvider.getCurrentUser();
-        List<ClaimAggregateProjection> rows = claimRepository.aggregateSummaryByOwnerUserId(currentUser.id());
-
-        long totalClaims = 0L;
-        long openClaimsCount = 0L;
-        long deniedClaimsCount = 0L;
-        long completedClaimsCount = 0L;
-        BigDecimal openEstimatedRepairCosts = BigDecimal.ZERO;
-        BigDecimal openTotalInsuredSum = BigDecimal.ZERO;
-        Map<MarketCurrencyKey, ExposureAccumulator> exposures = new LinkedHashMap<>();
-
-        for (ClaimAggregateProjection row : rows) {
-            long count = row.getClaimCount();
-            BigDecimal repairSum = nonNullAmount(row.getRepairSum());
-            BigDecimal insuredSum = nonNullAmount(row.getInsuredSum());
-            totalClaims += count;
-
-            ClaimStatus status = row.getStatus();
-            if (status == ClaimStatus.DENIED) {
-                deniedClaimsCount += count;
-            } else if (status == ClaimStatus.CUSTOMER_CLAIM_SUCCESSFUL) {
-                completedClaimsCount += count;
-            } else if (status != null && status.isOpen()) {
-                openClaimsCount += count;
-                openEstimatedRepairCosts = openEstimatedRepairCosts.add(repairSum);
-                openTotalInsuredSum = openTotalInsuredSum.add(insuredSum);
-
-                MarketCurrencyKey key = new MarketCurrencyKey(row.getMarket(), row.getCurrency());
-                exposures.computeIfAbsent(key, ignored -> new ExposureAccumulator(row.getMarket(), row.getCurrency()))
-                        .add(count, repairSum, insuredSum);
-            }
-        }
-
-        List<MarketExposureDto> marketExposures = exposures.values().stream()
-                .map(ExposureAccumulator::toDto)
-                .sorted(Comparator.comparing((MarketExposureDto dto) -> dto.market().name())
-                        .thenComparing(MarketExposureDto::currency))
-                .toList();
-
-        return new DashboardSummaryResponse(
-                totalClaims,
-                openClaimsCount,
-                deniedClaimsCount,
-                completedClaimsCount,
-                openEstimatedRepairCosts,
-                openTotalInsuredSum,
-                marketExposures
-        );
+        return claimReadCacheService.getDashboardSummary(currentUser);
     }
 
     @Transactional
@@ -208,10 +238,24 @@ public class ClaimService {
 
         try {
             Claim saved = claimRepository.saveAndFlush(claim);
+            evictAfterCommit(currentUser.id(), saved.getId());
             return claimMapper.toDetailResponse(saved, currentUser);
         } catch (ObjectOptimisticLockingFailureException ex) {
             throw new ConflictException("Claim was modified concurrently; reload and retry");
         }
+    }
+
+    private void evictAfterCommit(UUID ownerUserId, UUID claimId) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    cacheEvictor.evictOnClaimMutation(ownerUserId, claimId);
+                }
+            });
+            return;
+        }
+        cacheEvictor.evictOnClaimMutation(ownerUserId, claimId);
     }
 
     private Claim findOwnedClaim(UUID claimId, UUID ownerUserId) {
@@ -312,43 +356,6 @@ public class ClaimService {
             return parsed;
         } catch (NumberFormatException ex) {
             throw new BusinessValidationException("Malformed If-Match header: " + ifMatchHeader);
-        }
-    }
-
-    private static BigDecimal nonNullAmount(BigDecimal value) {
-        return value != null ? value : BigDecimal.ZERO;
-    }
-
-    private record MarketCurrencyKey(Market market, String currency) {
-    }
-
-    private static final class ExposureAccumulator {
-        private final Market market;
-        private final String currency;
-        private long openClaimCount;
-        private BigDecimal estimatedRepairCosts = BigDecimal.ZERO;
-        private BigDecimal totalInsuredSum = BigDecimal.ZERO;
-
-        private ExposureAccumulator(Market market, String currency) {
-            this.market = market;
-            this.currency = currency;
-        }
-
-        private void add(long count, BigDecimal repairSum, BigDecimal insuredSum) {
-            this.openClaimCount += count;
-            this.estimatedRepairCosts = this.estimatedRepairCosts.add(repairSum);
-            this.totalInsuredSum = this.totalInsuredSum.add(insuredSum);
-        }
-
-        private MarketExposureDto toDto() {
-            return new MarketExposureDto(
-                    market,
-                    market.getDisplayName(),
-                    currency,
-                    openClaimCount,
-                    estimatedRepairCosts,
-                    totalInsuredSum
-            );
         }
     }
 }

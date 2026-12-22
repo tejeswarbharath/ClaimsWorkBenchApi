@@ -92,6 +92,23 @@ app:
     app-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:4200}
     finance-recipient-email: ${FINANCE_NOTIFICATION_EMAIL:finance@protectyou-insurance.local}
     finance-recipient-name: ${FINANCE_NOTIFICATION_NAME:ProtectYou Finance Team}
+  cache:
+    enabled: ${CACHE_ENABLED:true}
+    claims-detail:
+      maximum-size: ${CACHE_CLAIMS_DETAIL_MAX_SIZE:10000}
+      ttl: ${CACHE_CLAIMS_DETAIL_TTL:120s}
+    claims-summary:
+      maximum-size: ${CACHE_CLAIMS_SUMMARY_MAX_SIZE:5000}
+      ttl: ${CACHE_CLAIMS_SUMMARY_TTL:60s}
+    claims-list:
+      maximum-size: ${CACHE_CLAIMS_LIST_MAX_SIZE:10000}
+      ttl: ${CACHE_CLAIMS_LIST_TTL:45s}
+    documents-list:
+      maximum-size: ${CACHE_DOCUMENTS_LIST_MAX_SIZE:10000}
+      ttl: ${CACHE_DOCUMENTS_LIST_TTL:120s}
+    workflow-events:
+      maximum-size: ${CACHE_WORKFLOW_EVENTS_MAX_SIZE:10000}
+      ttl: ${CACHE_WORKFLOW_EVENTS_TTL:120s}
 
 resilience4j:
   circuitbreaker:

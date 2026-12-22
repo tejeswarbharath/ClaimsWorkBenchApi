@@ -9,6 +9,7 @@ import com.ceci.claimsworkbenchapi.claims.entity.Claim;
 import com.ceci.claimsworkbenchapi.claims.entity.ClaimStatus;
 import com.ceci.claimsworkbenchapi.claims.mapper.ClaimMapper;
 import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
+import com.ceci.claimsworkbenchapi.common.cache.OwnerScopedCacheEvictor;
 import com.ceci.claimsworkbenchapi.common.exception.BusinessValidationException;
 import com.ceci.claimsworkbenchapi.common.exception.ConflictException;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
@@ -24,6 +25,7 @@ import com.ceci.claimsworkbenchapi.workflow.dto.WorkflowActionType;
 import com.ceci.claimsworkbenchapi.workflow.entity.ClaimEvent;
 import com.ceci.claimsworkbenchapi.workflow.mapper.ClaimWorkflowMapper;
 import com.ceci.claimsworkbenchapi.workflow.repository.ClaimEventRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -54,6 +56,8 @@ public class ClaimWorkflowService {
     private final ClaimWorkflowMapper claimWorkflowMapper;
     private final ClaimNotificationPort claimNotificationPort;
     private final TransactionOperations writeTransactionOperations;
+    private final WorkflowReadCacheService workflowReadCacheService;
+    private final OwnerScopedCacheEvictor cacheEvictor;
 
     @Autowired
     public ClaimWorkflowService(
@@ -65,7 +69,9 @@ public class ClaimWorkflowService {
             ClaimMapper claimMapper,
             ClaimWorkflowMapper claimWorkflowMapper,
             ClaimNotificationPort claimNotificationPort,
-            ObjectProvider<PlatformTransactionManager> transactionManagerProvider
+            ObjectProvider<PlatformTransactionManager> transactionManagerProvider,
+            ObjectProvider<WorkflowReadCacheService> workflowReadCacheServiceProvider,
+            ObjectProvider<OwnerScopedCacheEvictor> cacheEvictorProvider
     ) {
         this(
                 claimRepository,
@@ -76,7 +82,13 @@ public class ClaimWorkflowService {
                 claimMapper,
                 claimWorkflowMapper,
                 claimNotificationPort,
-                createWriteTx(transactionManagerProvider.getIfAvailable())
+                createWriteTx(transactionManagerProvider.getIfAvailable()),
+                workflowReadCacheServiceProvider.getIfAvailable(
+                        () -> new WorkflowReadCacheService(claimRepository, claimEventRepository, claimWorkflowMapper)
+                ),
+                cacheEvictorProvider.getIfAvailable(
+                        () -> new OwnerScopedCacheEvictor(null, new SimpleMeterRegistry())
+                )
         );
     }
 
@@ -114,6 +126,34 @@ public class ClaimWorkflowService {
             ClaimNotificationPort claimNotificationPort,
             TransactionOperations writeTransactionOperations
     ) {
+        this(
+                claimRepository,
+                claimEventRepository,
+                claimDocumentRepository,
+                userAccountRepository,
+                currentUserProvider,
+                claimMapper,
+                claimWorkflowMapper,
+                claimNotificationPort,
+                writeTransactionOperations,
+                new WorkflowReadCacheService(claimRepository, claimEventRepository, claimWorkflowMapper),
+                new OwnerScopedCacheEvictor(null, new SimpleMeterRegistry())
+        );
+    }
+
+    public ClaimWorkflowService(
+            ClaimRepository claimRepository,
+            ClaimEventRepository claimEventRepository,
+            ClaimDocumentRepository claimDocumentRepository,
+            UserAccountRepository userAccountRepository,
+            CurrentUserProvider currentUserProvider,
+            ClaimMapper claimMapper,
+            ClaimWorkflowMapper claimWorkflowMapper,
+            ClaimNotificationPort claimNotificationPort,
+            TransactionOperations writeTransactionOperations,
+            WorkflowReadCacheService workflowReadCacheService,
+            OwnerScopedCacheEvictor cacheEvictor
+    ) {
         this.claimRepository = Objects.requireNonNull(claimRepository);
         this.claimEventRepository = Objects.requireNonNull(claimEventRepository);
         this.claimDocumentRepository = Objects.requireNonNull(claimDocumentRepository);
@@ -123,17 +163,14 @@ public class ClaimWorkflowService {
         this.claimWorkflowMapper = Objects.requireNonNull(claimWorkflowMapper);
         this.claimNotificationPort = Objects.requireNonNull(claimNotificationPort);
         this.writeTransactionOperations = Objects.requireNonNull(writeTransactionOperations);
+        this.workflowReadCacheService = Objects.requireNonNull(workflowReadCacheService);
+        this.cacheEvictor = Objects.requireNonNull(cacheEvictor);
     }
 
     @Transactional(readOnly = true)
     public List<ClaimEventResponse> listClaimEvents(UUID claimId) {
         AuthenticatedUser currentUser = currentUserProvider.getCurrentUser();
-        findOwnedClaim(claimId, currentUser.id());
-        List<ClaimEvent> events = claimEventRepository.findByClaimIdAndClaimOwnerUserIdOrderByCreatedAtAsc(
-                claimId,
-                currentUser.id()
-        );
-        return claimWorkflowMapper.toEventList(events);
+        return workflowReadCacheService.listClaimEvents(currentUser, claimId);
     }
 
     public ClaimWorkflowActionResponse executeAction(
@@ -223,6 +260,9 @@ public class ClaimWorkflowService {
             );
             return new TransitionCommitResult(response, dispatchInTx ? List.of() : notifications);
         }));
+
+        // Evict stale owner-scoped claim, summary, list, and audit caches cleanly after DB commit
+        cacheEvictor.evictOnClaimMutation(currentUser.id(), claimId);
 
         // Dispatch direct notifications strictly after DB commit when outbox persistence is inactive
         if (!commitResult.notifications().isEmpty()) {

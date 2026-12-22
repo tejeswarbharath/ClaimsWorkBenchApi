@@ -1,5 +1,8 @@
 package com.ceci.claimsworkbenchapi;
 
+import com.ceci.claimsworkbenchapi.common.cache.CacheConfig;
+import com.ceci.claimsworkbenchapi.common.cache.CacheNames;
+import com.ceci.claimsworkbenchapi.common.cache.CacheProperties;
 import com.ceci.claimsworkbenchapi.documents.config.DocumentStorageProperties;
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadRegistry;
@@ -12,7 +15,10 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.cache.CacheManager;
+import org.springframework.cache.caffeine.CaffeineCache;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -60,6 +66,15 @@ class ConcurrencyConfigPropertiesTest {
             Bulkhead emailBh = bhRegistry.bulkhead("emailDispatch");
             assertThat(docBh.getBulkheadConfig().getMaxConcurrentCalls()).isEqualTo(16);
             assertThat(emailBh.getBulkheadConfig().getMaxConcurrentCalls()).isEqualTo(10);
+
+            CacheProperties cacheProps = context.getBean(CacheProperties.class);
+            assertThat(cacheProps.isEnabled()).isTrue();
+            assertThat(cacheProps.claimsDetail().maximumSize()).isEqualTo(5000L);
+            assertThat(cacheProps.claimsSummary().maximumSize()).isEqualTo(2000L);
+
+            CacheManager cacheManager = context.getBean(CacheManager.class);
+            assertThat(cacheManager.getCacheNames()).containsExactlyInAnyOrderElementsOf(CacheNames.ALL);
+            assertThat(cacheManager.getCache(CacheNames.CLAIMS_DETAIL)).isInstanceOf(CaffeineCache.class);
         });
     }
 
@@ -104,6 +119,7 @@ class ConcurrencyConfigPropertiesTest {
 
     @Configuration
     @EnableConfigurationProperties(DocumentStorageProperties.class)
+    @Import(CacheConfig.class)
     static class StoragePropertiesConfig {
     }
 }

@@ -1,6 +1,7 @@
 package com.ceci.claimsworkbenchapi;
 
 import com.ceci.claimsworkbenchapi.auth.config.JwtProperties;
+import com.ceci.claimsworkbenchapi.common.cache.CacheProperties;
 import com.ceci.claimsworkbenchapi.documents.config.DocumentStorageProperties;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import org.junit.jupiter.api.Test;
@@ -45,10 +46,13 @@ class ProdProfilePropertiesTest {
                     JwtProperties jwt = context.getBean(JwtProperties.class);
                     DocumentStorageProperties storage = context.getBean(DocumentStorageProperties.class);
                     NotificationProperties notifications = context.getBean(NotificationProperties.class);
+                    CacheProperties cache = context.getBean(CacheProperties.class);
 
                     assertThat(jwt.secret()).hasSizeGreaterThanOrEqualTo(32);
                     assertThat(storage.mode()).isEqualTo(DocumentStorageProperties.StorageMode.GCS);
                     assertThat(notifications.kafka().enabled()).isFalse();
+                    assertThat(cache.isEnabled()).isTrue();
+                    assertThat(cache.claimsDetail().maximumSize()).isEqualTo(10_000L);
                 });
     }
 
@@ -56,7 +60,8 @@ class ProdProfilePropertiesTest {
     @EnableConfigurationProperties({
             JwtProperties.class,
             DocumentStorageProperties.class,
-            NotificationProperties.class
+            NotificationProperties.class,
+            CacheProperties.class
     })
     static class ProdPropertiesConfig {
     }

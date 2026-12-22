@@ -85,7 +85,13 @@ Build all modules from `ClaimsWorkBenchApi/`:
 ./mvnw clean test-compile
 ```
 
-Run tests across all modules:
+Run unit and WebMvc slice tests across all modules (without requiring live Postgres):
+
+```bash
+./mvnw test "-Dtest=!ClaimsWorkBenchApiApplicationTests"
+```
+
+Run the full test suite (requires PostgreSQL running with `claims_workbench_test` database):
 
 ```bash
 ./mvnw test
@@ -105,7 +111,9 @@ Or run via Maven on `api-app` after installing local modules:
 .\mvnw.cmd -pl api-app spring-boot:run "-Dspring-boot.run.profiles=local"
 ```
 
-### Useful Endpoints (once the API is running)
+### Useful Endpoints & Error Contract
 - **Actuator Health:** `http://localhost:8080/actuator/health`
 - **Swagger UI:** `http://localhost:8080/swagger-ui.html`
 - **OpenAPI JSON:** `http://localhost:8080/v3/api-docs`
+- **Reference Options:** `GET /api/meta/options` (6 markets + currencies and claim form enums), `GET /api/meta/markets/{code}`
+- **Consistent Error Schema (`ApiError`):** All `4xx`/`5xx` errors return `{ timestamp, status, error, code, message, path, fieldErrors }` via `GlobalExceptionHandler`.

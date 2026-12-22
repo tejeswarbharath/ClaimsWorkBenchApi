@@ -21,6 +21,7 @@ import com.ceci.claimsworkbenchapi.claims.repository.ClaimRepository;
 import com.ceci.claimsworkbenchapi.common.exception.GlobalExceptionHandler;
 import com.ceci.claimsworkbenchapi.documents.repository.ClaimDocumentRepository;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
+import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationType;
 import com.ceci.claimsworkbenchapi.notifications.service.ClaimNotificationPort;
 import com.ceci.claimsworkbenchapi.workflow.controller.ClaimWorkflowController;
 import com.ceci.claimsworkbenchapi.workflow.entity.ClaimEvent;
@@ -54,6 +55,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -171,6 +173,99 @@ class ClaimWorkflowControllerWebMvcTest {
                         .content("{\"action\":\"DIRECTOR_APPROVE\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code", is("CONFLICT")));
+    }
+
+    @Test
+    void drivesFullDirectorFinanceCompletionRejectAndCrossUser404Isolation() throws Exception {
+        // Invalid transition for current status -> 400
+        mockMvc.perform(post("/api/claims/{id}/workflow/actions", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header(HttpHeaders.IF_MATCH, "\"1\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"SUBMIT_TO_DIRECTOR\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code", is("BUSINESS_VALIDATION_ERROR")));
+
+        // Cross-user POST transition -> 404
+        mockMvc.perform(post("/api/claims/{id}/workflow/actions", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
+                        .header(HttpHeaders.IF_MATCH, "\"1\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"DIRECTOR_APPROVE\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code", is("RESOURCE_NOT_FOUND")));
+
+        // 1. Director Approve -> PENDING_FINANCE_APPROVAL (v2)
+        mockMvc.perform(post("/api/claims/{id}/workflow/actions", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header(HttpHeaders.IF_MATCH, "\"1\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"DIRECTOR_APPROVE\",\"comment\":\"Approved for finance\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ETAG, "\"2\""))
+                .andExpect(jsonPath("$.claim.status", is("PENDING_FINANCE_APPROVAL")))
+                .andExpect(jsonPath("$.event.workflowRoleActed", is("DIRECTOR")));
+
+        // Finance reject with missing comment -> 400
+        mockMvc.perform(post("/api/claims/{id}/workflow/actions", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header(HttpHeaders.IF_MATCH, "\"2\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"FINANCE_REJECT\",\"comment\":\"   \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code", is("BUSINESS_VALIDATION_ERROR")));
+
+        // 2. Finance Approve -> CUSTOMER_CLAIM_PENDING (v3)
+        mockMvc.perform(post("/api/claims/{id}/workflow/actions", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header(HttpHeaders.IF_MATCH, "\"2\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"FINANCE_APPROVE\",\"comment\":\"Settlement approved\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ETAG, "\"3\""))
+                .andExpect(jsonPath("$.claim.status", is("CUSTOMER_CLAIM_PENDING")))
+                .andExpect(jsonPath("$.event.workflowRoleActed", is("FINANCE")))
+                .andExpect(jsonPath("$.availableActions", hasSize(1)));
+
+        // 3. Mark Complete -> CUSTOMER_CLAIM_SUCCESSFUL (v4)
+        mockMvc.perform(post("/api/claims/{id}/workflow/actions", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header(HttpHeaders.IF_MATCH, "\"3\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"MARK_COMPLETE\",\"comment\":\"Repaired and handed over\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ETAG, "\"4\""))
+                .andExpect(jsonPath("$.claim.status", is("CUSTOMER_CLAIM_SUCCESSFUL")))
+                .andExpect(jsonPath("$.event.workflowRoleActed", is("PARTNER_REPAIRER")))
+                .andExpect(jsonPath("$.availableActions", hasSize(0)));
+
+        mockMvc.perform(get("/api/claims/{id}/events", adminClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(3)))
+                .andExpect(jsonPath("$[0].action", is("DIRECTOR_APPROVED")))
+                .andExpect(jsonPath("$[1].action", is("FINANCE_APPROVED")))
+                .andExpect(jsonPath("$[2].action", is("CLAIM_MARKED_COMPLETE")));
+
+        assertThat(store.notifications).extracting(ClaimNotificationEvent::type).containsExactly(
+                ClaimNotificationType.FINANCE_REVIEW_REQUESTED,
+                ClaimNotificationType.PARTNER_REPAIR_DISPATCHED,
+                ClaimNotificationType.CUSTOMER_REPAIR_IN_PROGRESS,
+                ClaimNotificationType.CUSTOMER_CLAIM_COMPLETED
+        );
+
+        // Separate claim: Finance Reject -> DENIED
+        UUID financeClaimId = store.seedClaim(CONTRIBUTOR_ID, ClaimStatus.PENDING_FINANCE_APPROVAL, 0L);
+        mockMvc.perform(post("/api/claims/{id}/workflow/actions", financeClaimId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + contributorToken)
+                        .header(HttpHeaders.IF_MATCH, "\"0\"")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"FINANCE_REJECT\",\"comment\":\"Exceeds policy ceiling\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ETAG, "\"1\""))
+                .andExpect(jsonPath("$.claim.status", is("DENIED")))
+                .andExpect(jsonPath("$.claim.denialReason", is("Finance rejected the claim: Exceeds policy ceiling")))
+                .andExpect(jsonPath("$.availableActions", hasSize(0)));
     }
 
     @TestConfiguration

@@ -185,11 +185,11 @@ Run the packaged `api-app` locally with the `local` profile:
 java -jar api-app/target/api-app-0.0.1-SNAPSHOT.jar --spring.profiles.active=local
 ```
 
-Or run via Maven on `api-app` after installing local modules:
+Or run via Maven on `api-app` (also building all sibling modules cleanly):
 
 ```powershell
 .\mvnw.cmd install -DskipTests
-.\mvnw.cmd -pl api-app spring-boot:run "-Dspring-boot.run.profiles=local"
+.\mvnw.cmd -pl api-app -am spring-boot:run "-Dspring-boot.run.profiles=local"
 ```
 
 ### Useful Endpoints & Error Contract

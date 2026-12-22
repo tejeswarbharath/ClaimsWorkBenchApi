@@ -1,6 +1,7 @@
 package com.ceci.claimsworkbenchapi.workflow.repository;
 
 import com.ceci.claimsworkbenchapi.workflow.entity.ClaimEvent;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.repository.Repository;
 
 import java.util.List;
@@ -17,5 +18,6 @@ public interface ClaimEventRepository extends Repository<ClaimEvent, UUID> {
 
     Optional<ClaimEvent> findById(UUID id);
 
+    @EntityGraph(attributePaths = {"actorUser"})
     List<ClaimEvent> findByClaimIdAndClaimOwnerUserIdOrderByCreatedAtAsc(UUID claimId, UUID ownerUserId);
 }

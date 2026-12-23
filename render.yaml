@@ -16,7 +16,7 @@ services:
       - key: SPRING_PROFILES_ACTIVE
         value: prod
 
-      # NeonDB PostgreSQL (set DB_URL to Neon pooled endpoint; FLYWAY_DB_URL to Neon direct endpoint)
+      # NeonDB PostgreSQL (prefer jdbc:postgresql://<host>/<db>?sslmode=require; postgresql:// URIs are auto-normalized)
       - key: DB_URL
         sync: false
       - key: FLYWAY_DB_URL

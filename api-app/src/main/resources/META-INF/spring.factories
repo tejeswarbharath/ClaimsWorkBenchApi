@@ -1,0 +1,2 @@
+org.springframework.boot.EnvironmentPostProcessor=\
+com.ceci.claimsworkbenchapi.config.PostgresUrlNormalizationEnvironmentPostProcessor

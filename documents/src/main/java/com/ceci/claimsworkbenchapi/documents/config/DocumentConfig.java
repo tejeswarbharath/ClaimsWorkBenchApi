@@ -4,6 +4,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Configuration;
 
 @Configuration
-@EnableConfigurationProperties(DocumentStorageProperties.class)
+@EnableConfigurationProperties({DocumentStorageProperties.class, GcsCredentialsProperties.class})
 public class DocumentConfig {
 }

@@ -126,7 +126,7 @@ Both roles can read claim timelines (`404` only if the claim ID does not exist);
 
 - **Storage Adapters (`app.documents.storage.mode` / `DOCUMENT_STORAGE_MODE`):**
   - `local` (`LocalDocumentStorageAdapter`, default in base/`local`/`test`): writes files under `DOCUMENT_LOCAL_DIR` (`./data/claim-documents` locally) while preserving `gs://...` URI and `https://console.cloud.google.com/...` metadata in `claim_documents`.
-  - `gcs` (`GcsDocumentStorageAdapter`, default in `prod`): uploads/downloads via GCS JSON API using `DOCUMENT_GCS_BUCKET`, `DOCUMENT_GCS_PREFIX`, and `DOCUMENT_GCS_ACCESS_TOKEN`.
+  - `gcs` (`GcsDocumentStorageAdapter`, default in `prod`): uploads/downloads via GCS JSON API using `DOCUMENT_GCS_BUCKET` and `DOCUMENT_GCS_PREFIX`, with automatic Service Account JWT OAuth2 token rotation (`DOCUMENT_GCS_CREDENTIALS_JSON` or `DOCUMENT_GCS_CREDENTIALS_FILE` / `GOOGLE_APPLICATION_CREDENTIALS`) or static `DOCUMENT_GCS_ACCESS_TOKEN`.
 
 ### Kafka, Mailpit & Real SMTP Notifications (with MIME Document Attachments)
 - Every workflow email (`DIRECTOR_REVIEW_REQUESTED`, `FINANCE_REVIEW_REQUESTED`, `CUSTOMER_CLAIM_DENIED`, `PARTNER_REPAIR_DISPATCHED`, `CUSTOMER_REPAIR_IN_PROGRESS` CC'ing Adjuster, and `CUSTOMER_CLAIM_COMPLETED`) loads stored claim documents via `ClaimAttachmentLoader` and attaches the actual file bytes as `MimeMessage` attachments alongside storage URIs and review links.

@@ -84,6 +84,10 @@ app:
       gcs-access-token: ${DOCUMENT_GCS_ACCESS_TOKEN:}
       gcs-connect-timeout-ms: ${DOCUMENT_GCS_CONNECT_TIMEOUT_MS:3000}
       gcs-read-timeout-ms: ${DOCUMENT_GCS_READ_TIMEOUT_MS:15000}
+      credentials:
+        json: ${DOCUMENT_GCS_CREDENTIALS_JSON:}
+        file: ${DOCUMENT_GCS_CREDENTIALS_FILE:${GOOGLE_APPLICATION_CREDENTIALS:}}
+        token-uri: ${DOCUMENT_GCS_TOKEN_URI:}
   notifications:
     kafka:
       enabled: ${NOTIFICATIONS_KAFKA_ENABLED:false}

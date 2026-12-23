@@ -3,6 +3,7 @@ package com.ceci.claimsworkbenchapi;
 import com.ceci.claimsworkbenchapi.auth.config.JwtProperties;
 import com.ceci.claimsworkbenchapi.common.cache.CacheProperties;
 import com.ceci.claimsworkbenchapi.documents.config.DocumentStorageProperties;
+import com.ceci.claimsworkbenchapi.documents.config.GcsCredentialsProperties;
 import com.ceci.claimsworkbenchapi.notifications.config.BrevoProperties;
 import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
@@ -69,6 +70,7 @@ class ProdProfilePropertiesTest {
 
                     assertThat(jwt.secret()).hasSizeGreaterThanOrEqualTo(32);
                     assertThat(storage.mode()).isEqualTo(DocumentStorageProperties.StorageMode.GCS);
+                    assertThat(context.getBean(GcsCredentialsProperties.class)).isNotNull();
                     assertThat(notifications.kafka().enabled()).isFalse();
                     assertThat(context.getEnvironment().getProperty("app.notifications.mail.provider"))
                             .isEqualTo("brevo");
@@ -85,6 +87,7 @@ class ProdProfilePropertiesTest {
     @EnableConfigurationProperties({
             JwtProperties.class,
             DocumentStorageProperties.class,
+            GcsCredentialsProperties.class,
             NotificationProperties.class,
             GmailApiProperties.class,
             BrevoProperties.class,

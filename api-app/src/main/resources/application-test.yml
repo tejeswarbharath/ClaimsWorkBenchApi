@@ -78,6 +78,10 @@ app:
       max-file-size-bytes: 10485760
       gcs-connect-timeout-ms: 1000
       gcs-read-timeout-ms: 2000
+      credentials:
+        json: ""
+        file: ""
+        token-uri: ""
   notifications:
     kafka:
       enabled: false

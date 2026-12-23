@@ -49,6 +49,8 @@ services:
         value: "false"
 
       # Google Cloud Storage document adapter (application-prod.yml defaults mode to gcs)
+      # Recommended: provide DOCUMENT_GCS_CREDENTIALS_JSON (raw or Base64 Service Account JSON)
+      # or mount DOCUMENT_GCS_CREDENTIALS_FILE (/etc/secrets/gcs-key.json) for automatic OAuth2 token rotation.
       - key: DOCUMENT_STORAGE_MODE
         value: gcs
       - key: DOCUMENT_GCS_BUCKET
@@ -59,6 +61,8 @@ services:
         value: "10485760"
       - key: DOCUMENT_GCS_API_BASE_URL
         value: https://storage.googleapis.com
+      - key: DOCUMENT_GCS_CREDENTIALS_JSON
+        sync: false
       - key: DOCUMENT_GCS_ACCESS_TOKEN
         sync: false
       - key: DOCUMENT_GCS_CONNECT_TIMEOUT_MS

@@ -137,6 +137,13 @@ app:
       api-base-url: ${GMAIL_API_BASE_URL:https://gmail.googleapis.com}
       connect-timeout-ms: ${GMAIL_API_CONNECT_TIMEOUT_MS:5000}
       read-timeout-ms: ${GMAIL_API_READ_TIMEOUT_MS:10000}
+    brevo:
+      api-key: ${BREVO_API_KEY:}
+      sender-email: ${BREVO_SENDER_EMAIL:}
+      sender-name: ${BREVO_SENDER_NAME:ProtectYou Claims Workbench}
+      api-base-url: ${BREVO_API_BASE_URL:https://api.brevo.com}
+      connect-timeout-ms: ${BREVO_CONNECT_TIMEOUT_MS:5000}
+      read-timeout-ms: ${BREVO_READ_TIMEOUT_MS:10000}
     outbox:
       enabled: ${NOTIFICATIONS_OUTBOX_ENABLED:true}
       relay-enabled: ${NOTIFICATIONS_OUTBOX_RELAY_ENABLED:true}

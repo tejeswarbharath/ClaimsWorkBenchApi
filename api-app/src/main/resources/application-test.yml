@@ -100,6 +100,13 @@ app:
       api-base-url: https://gmail.googleapis.com
       connect-timeout-ms: 1000
       read-timeout-ms: 2000
+    brevo:
+      api-key: ""
+      sender-email: ""
+      sender-name: ProtectYou Claims Workbench
+      api-base-url: https://api.brevo.com
+      connect-timeout-ms: 1000
+      read-timeout-ms: 2000
     outbox:
       enabled: false
       relay-enabled: false

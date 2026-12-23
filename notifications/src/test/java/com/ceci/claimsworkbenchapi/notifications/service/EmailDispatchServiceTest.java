@@ -2,8 +2,9 @@ package com.ceci.claimsworkbenchapi.notifications.service;
 
 import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
 import com.ceci.claimsworkbenchapi.common.storage.ClaimAttachmentLoader;
+import com.ceci.claimsworkbenchapi.notifications.config.BrevoProperties;
 import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties;
-import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties.MailProvider;
+import com.ceci.claimsworkbenchapi.notifications.config.MailProvider;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent.DocumentReference;
@@ -287,6 +288,49 @@ class EmailDispatchServiceTest {
         ))
                 .isInstanceOf(EmailDispatchTransientException.class)
                 .hasMessageContaining("police-report.pdf");
+    }
+
+    @Test
+    void dispatchesEmailAndAttachmentsThroughBrevoHttpApiEvenWhenJavaMailSenderIsNull() {
+        List<BrevoClient.BrevoEmailRequest> sentViaBrevo = new ArrayList<>();
+        BrevoProperties brevoProps = new BrevoProperties(
+                "xkeysib-1", "tejeswarbharath@gmail.com", "ProtectYou", null, 3_000L, 5_000L
+        );
+        BrevoClient recordingClient = new BrevoClient(brevoProps, RestClient.builder().build()) {
+            @Override
+            public void sendEmail(BrevoEmailRequest request) {
+                sentViaBrevo.add(request);
+            }
+        };
+
+        byte[] pdfBytes = "%PDF-1.7-BREVO".getBytes(StandardCharsets.UTF_8);
+        EmailDispatchService brevoService = new EmailDispatchService(
+                properties(true),
+                null,
+                null,
+                recordingClient,
+                MailProvider.BREVO,
+                CircuitBreakerRegistry.ofDefaults(),
+                BulkheadRegistry.ofDefaults(),
+                new SimpleMeterRegistry(),
+                uri -> pdfBytes,
+                ""
+        );
+
+        ComposedEmail composed = brevoService.dispatch(
+                baseEvent(ClaimNotificationType.CUSTOMER_REPAIR_IN_PROGRESS).build()
+        );
+
+        assertThat(composed.to()).isEqualTo("customer@example.com");
+        assertThat(composed.cc()).containsExactly("adjuster@protectyou.example");
+        assertThat(composed.attachedFileNames()).containsExactly("police-report.pdf");
+        assertThat(sentViaBrevo).hasSize(1);
+        BrevoClient.BrevoEmailRequest req = sentViaBrevo.getFirst();
+        assertThat(req.to()).isEqualTo("customer@example.com");
+        assertThat(req.cc()).containsExactly("adjuster@protectyou.example");
+        assertThat(req.attachments()).hasSize(1);
+        assertThat(req.attachments().getFirst().fileName()).isEqualTo("police-report.pdf");
+        assertThat(req.attachments().getFirst().bytes()).isEqualTo(pdfBytes);
     }
 
     @Test

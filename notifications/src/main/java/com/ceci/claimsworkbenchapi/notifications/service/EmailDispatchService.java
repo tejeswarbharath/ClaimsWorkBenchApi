@@ -3,8 +3,7 @@ package com.ceci.claimsworkbenchapi.notifications.service;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
 import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
 import com.ceci.claimsworkbenchapi.common.storage.ClaimAttachmentLoader;
-import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties;
-import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties.MailProvider;
+import com.ceci.claimsworkbenchapi.notifications.config.MailProvider;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent.DocumentReference;
@@ -49,6 +48,7 @@ public class EmailDispatchService {
     private final NotificationProperties properties;
     private final JavaMailSender mailSender;
     private final GmailApiClient gmailApiClient;
+    private final BrevoClient brevoClient;
     private final MailProvider mailProvider;
     private final CircuitBreaker emailCircuitBreaker;
     private final Bulkhead emailBulkhead;
@@ -61,6 +61,7 @@ public class EmailDispatchService {
             NotificationProperties properties,
             ObjectProvider<JavaMailSender> mailSenderProvider,
             ObjectProvider<GmailApiClient> gmailApiClientProvider,
+            ObjectProvider<BrevoClient> brevoClientProvider,
             ObjectProvider<CircuitBreakerRegistry> circuitBreakerRegistryProvider,
             ObjectProvider<BulkheadRegistry> bulkheadRegistryProvider,
             ObjectProvider<MeterRegistry> meterRegistryProvider,
@@ -72,6 +73,7 @@ public class EmailDispatchService {
                 properties,
                 mailSenderProvider.getIfAvailable(),
                 gmailApiClientProvider.getIfAvailable(),
+                brevoClientProvider.getIfAvailable(),
                 MailProvider.fromProperty(mailProviderValue),
                 circuitBreakerRegistryProvider.getIfAvailable(CircuitBreakerRegistry::ofDefaults),
                 bulkheadRegistryProvider.getIfAvailable(BulkheadRegistry::ofDefaults),
@@ -124,6 +126,7 @@ public class EmailDispatchService {
                 properties,
                 mailSender,
                 null,
+                null,
                 MailProvider.SMTP,
                 circuitBreakerRegistry,
                 bulkheadRegistry,
@@ -144,9 +147,36 @@ public class EmailDispatchService {
             ClaimAttachmentLoader attachmentLoader,
             String smtpUsername
     ) {
+        this(
+                properties,
+                mailSender,
+                gmailApiClient,
+                null,
+                mailProvider,
+                circuitBreakerRegistry,
+                bulkheadRegistry,
+                meterRegistry,
+                attachmentLoader,
+                smtpUsername
+        );
+    }
+
+    public EmailDispatchService(
+            NotificationProperties properties,
+            JavaMailSender mailSender,
+            GmailApiClient gmailApiClient,
+            BrevoClient brevoClient,
+            MailProvider mailProvider,
+            CircuitBreakerRegistry circuitBreakerRegistry,
+            BulkheadRegistry bulkheadRegistry,
+            MeterRegistry meterRegistry,
+            ClaimAttachmentLoader attachmentLoader,
+            String smtpUsername
+    ) {
         this.properties = Objects.requireNonNull(properties, "NotificationProperties must not be null");
         this.mailSender = mailSender;
         this.gmailApiClient = gmailApiClient;
+        this.brevoClient = brevoClient;
         this.mailProvider = Objects.requireNonNull(mailProvider, "MailProvider must not be null");
         CircuitBreakerRegistry cbRegistry = Objects.requireNonNull(
                 circuitBreakerRegistry,
@@ -184,7 +214,32 @@ public class EmailDispatchService {
             String fromAddress = resolveFromAddress();
             List<LoadedAttachment> attachments = loadAttachments(event);
 
-            if (mailProvider == MailProvider.GMAIL_API) {
+            if (mailProvider == MailProvider.BREVO) {
+                if (brevoClient == null) {
+                    throw new IllegalStateException(
+                            "Mail provider brevo is selected, but no BrevoClient bean is configured"
+                    );
+                }
+                List<BrevoClient.BrevoAttachment> brevoAttachments = attachments.stream()
+                        .map(att -> new BrevoClient.BrevoAttachment(att.fileName(), att.bytes()))
+                        .toList();
+                String brevoSender = LOCAL_DEFAULT_FROM.equalsIgnoreCase(fromAddress) ? "" : fromAddress;
+                String replyTo = resolvePublicReplyTo();
+                BrevoClient.BrevoEmailRequest brevoRequest = new BrevoClient.BrevoEmailRequest(
+                        brevoSender,
+                        composed.to(),
+                        composed.cc(),
+                        replyTo,
+                        composed.subject(),
+                        composed.body(),
+                        brevoAttachments
+                );
+                ComposedEmail finalComposed = composed;
+                sendWithResilience(event, finalComposed, () -> brevoClient.sendEmail(brevoRequest));
+                composed = finalComposed.withAttachedFileNames(
+                        attachments.stream().map(LoadedAttachment::fileName).toList()
+                );
+            } else if (mailProvider == MailProvider.GMAIL_API) {
                 if (gmailApiClient == null) {
                     throw new IllegalStateException(
                             "Mail provider gmail-api is selected, but no GmailApiClient bean is configured"
@@ -568,6 +623,14 @@ public class EmailDispatchService {
             return smtpUsername;
         }
         return configuredFrom.isEmpty() ? LOCAL_DEFAULT_FROM : configuredFrom;
+    }
+
+    private String resolvePublicReplyTo() {
+        String configuredReplyTo = trimToEmpty(properties.mail().replyTo());
+        if (configuredReplyTo.isEmpty() || configuredReplyTo.toLowerCase(java.util.Locale.ROOT).endsWith(".local")) {
+            return null;
+        }
+        return configuredReplyTo;
     }
 
     private record LoadedAttachment(String fileName, String contentType, byte[] bytes) {

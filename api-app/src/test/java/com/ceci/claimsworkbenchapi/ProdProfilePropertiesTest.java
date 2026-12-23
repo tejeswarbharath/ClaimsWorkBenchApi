@@ -3,6 +3,7 @@ package com.ceci.claimsworkbenchapi;
 import com.ceci.claimsworkbenchapi.auth.config.JwtProperties;
 import com.ceci.claimsworkbenchapi.common.cache.CacheProperties;
 import com.ceci.claimsworkbenchapi.documents.config.DocumentStorageProperties;
+import com.ceci.claimsworkbenchapi.notifications.config.BrevoProperties;
 import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import org.junit.jupiter.api.Test;
@@ -70,7 +71,9 @@ class ProdProfilePropertiesTest {
                     assertThat(storage.mode()).isEqualTo(DocumentStorageProperties.StorageMode.GCS);
                     assertThat(notifications.kafka().enabled()).isFalse();
                     assertThat(context.getEnvironment().getProperty("app.notifications.mail.provider"))
-                            .isEqualTo("gmail-api");
+                            .isEqualTo("brevo");
+                    assertThat(context.getBean(BrevoProperties.class).apiBaseUrl())
+                            .isEqualTo("https://api.brevo.com");
                     assertThat(context.getBean(GmailApiProperties.class).apiBaseUrl())
                             .isEqualTo("https://gmail.googleapis.com");
                     assertThat(cache.isEnabled()).isTrue();
@@ -84,6 +87,7 @@ class ProdProfilePropertiesTest {
             DocumentStorageProperties.class,
             NotificationProperties.class,
             GmailApiProperties.class,
+            BrevoProperties.class,
             CacheProperties.class
     })
     static class ProdPropertiesConfig {

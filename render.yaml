@@ -83,21 +83,21 @@ services:
         value: "true"
 
       # Outbound Email Dispatch
-      # Render Free tier blocks outbound SMTP ports (25/465/587), so prod defaults to gmail-api over HTTPS (443).
-      # Set NOTIFICATIONS_MAIL_PROVIDER=smtp if deploying on a paid Render plan with outbound port 587 allowed.
+      # Render Free tier blocks outbound SMTP ports (25/465/587), so prod defaults to Brevo HTTP API over HTTPS (443).
+      # Set NOTIFICATIONS_MAIL_PROVIDER=smtp on paid Render plans or gmail-api if using Google OAuth.
       - key: NOTIFICATIONS_MAIL_ENABLED
         value: "true"
       - key: NOTIFICATIONS_MAIL_PROVIDER
-        value: gmail-api
-      - key: GMAIL_API_CLIENT_ID
+        value: brevo
+      - key: BREVO_API_KEY
         sync: false
-      - key: GMAIL_API_CLIENT_SECRET
+      - key: BREVO_SENDER_EMAIL
         sync: false
-      - key: GMAIL_API_REFRESH_TOKEN
-        sync: false
-      - key: GMAIL_API_CONNECT_TIMEOUT_MS
+      - key: BREVO_SENDER_NAME
+        value: ProtectYou Claims Workbench
+      - key: BREVO_CONNECT_TIMEOUT_MS
         value: "5000"
-      - key: GMAIL_API_READ_TIMEOUT_MS
+      - key: BREVO_READ_TIMEOUT_MS
         value: "10000"
       - key: MAIL_HOST
         value: smtp.gmail.com

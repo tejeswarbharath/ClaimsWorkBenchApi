@@ -1,6 +1,6 @@
 package com.ceci.claimsworkbenchapi.notifications.config;
 
-import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties.MailProvider;
+import com.ceci.claimsworkbenchapi.notifications.config.MailProvider;
 import com.ceci.claimsworkbenchapi.notifications.service.InvalidNotificationPayloadException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -30,7 +30,7 @@ import java.util.Objects;
 
 @Slf4j
 @Configuration
-@EnableConfigurationProperties({NotificationProperties.class, GmailApiProperties.class})
+@EnableConfigurationProperties({NotificationProperties.class, GmailApiProperties.class, BrevoProperties.class})
 public class NotificationConfig {
 
     @Bean
@@ -128,19 +128,40 @@ public class NotificationConfig {
     public InitializingBean mailConfigurationValidator(
             Environment env,
             NotificationProperties properties,
-            GmailApiProperties gmailApiProperties
+            GmailApiProperties gmailApiProperties,
+            BrevoProperties brevoProperties
     ) {
-        return () -> validateMailConfiguration(env, properties, gmailApiProperties);
+        return () -> validateMailConfiguration(env, properties, gmailApiProperties, brevoProperties);
     }
 
     static void validateMailConfiguration(
             Environment env,
             NotificationProperties properties,
-            GmailApiProperties gmailApiProperties
+            GmailApiProperties gmailApiProperties,
+            BrevoProperties brevoProperties
     ) {
         MailProvider provider = MailProvider.fromProperty(
                 env.getProperty("app.notifications.mail.provider", "smtp")
         );
+        if (provider == MailProvider.BREVO) {
+            if (!brevoProperties.hasApiKey()) {
+                log.warn(
+                        "Outbound mail is enabled with provider=brevo, but BREVO_API_KEY is blank; emails will retry/fail until a Brevo API key is supplied."
+                );
+            }
+            String senderEmail = brevoProperties.senderEmail();
+            String fallbackFrom = properties.mail().from();
+            String smtpUser = env.getProperty("spring.mail.username", "");
+            boolean hasVerifiedSender = !senderEmail.isBlank()
+                    || (!fallbackFrom.isBlank() && !fallbackFrom.toLowerCase().endsWith(".local"))
+                    || smtpUser.contains("@");
+            if (!hasVerifiedSender) {
+                log.warn(
+                        "Outbound mail is enabled with provider=brevo, but no verified sender email is configured (set BREVO_SENDER_EMAIL or NOTIFICATIONS_MAIL_FROM to your verified Brevo sender)."
+                );
+            }
+            return;
+        }
         if (provider == MailProvider.GMAIL_API) {
             if (!gmailApiProperties.hasCredentials()) {
                 log.warn(

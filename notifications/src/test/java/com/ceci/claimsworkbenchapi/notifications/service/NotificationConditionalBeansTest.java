@@ -25,6 +25,7 @@ class NotificationConditionalBeansTest {
                     NotificationConfig.class,
                     EmailDispatchService.class,
                     GmailApiClient.class,
+                    BrevoClient.class,
                     LoggingClaimNotificationPublisher.class,
                     KafkaClaimNotificationProducer.class,
                     OutboxClaimNotificationPublisher.class,
@@ -120,6 +121,19 @@ class NotificationConditionalBeansTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasBean("mailConfigurationValidator");
                     assertThat(context).hasSingleBean(GmailApiClient.class);
+                });
+
+        contextRunner
+                .withPropertyValues(
+                        "app.notifications.mail.enabled=true",
+                        "app.notifications.mail.provider=brevo",
+                        "app.notifications.brevo.api-key=xkeysib-demo",
+                        "app.notifications.brevo.sender-email=claims@example.com"
+                )
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasBean("mailConfigurationValidator");
+                    assertThat(context).hasSingleBean(BrevoClient.class);
                 });
     }
 

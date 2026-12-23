@@ -95,9 +95,16 @@ app:
       consumer-retry-max-interval-ms: ${NOTIFICATIONS_KAFKA_RETRY_MAX_MS:30000}
     mail:
       enabled: ${NOTIFICATIONS_MAIL_ENABLED:false}
-      provider: ${NOTIFICATIONS_MAIL_PROVIDER:gmail-api}
+      provider: ${NOTIFICATIONS_MAIL_PROVIDER:brevo}
       from: ${NOTIFICATIONS_MAIL_FROM:noreply@protectyou-insurance.local}
       reply-to: ${NOTIFICATIONS_MAIL_REPLY_TO:claims-support@protectyou-insurance.local}
+    brevo:
+      api-key: ${BREVO_API_KEY:}
+      sender-email: ${BREVO_SENDER_EMAIL:}
+      sender-name: ${BREVO_SENDER_NAME:ProtectYou Claims Workbench}
+      api-base-url: ${BREVO_API_BASE_URL:https://api.brevo.com}
+      connect-timeout-ms: ${BREVO_CONNECT_TIMEOUT_MS:5000}
+      read-timeout-ms: ${BREVO_READ_TIMEOUT_MS:10000}
     gmail-api:
       client-id: ${GMAIL_API_CLIENT_ID:}
       client-secret: ${GMAIL_API_CLIENT_SECRET:}

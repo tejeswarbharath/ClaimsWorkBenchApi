@@ -24,6 +24,7 @@ class NotificationConditionalBeansTest {
             .withUserConfiguration(
                     NotificationConfig.class,
                     EmailDispatchService.class,
+                    GmailApiClient.class,
                     LoggingClaimNotificationPublisher.class,
                     KafkaClaimNotificationProducer.class,
                     OutboxClaimNotificationPublisher.class,
@@ -105,6 +106,20 @@ class NotificationConditionalBeansTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasBean("mailConfigurationValidator");
+                });
+
+        contextRunner
+                .withPropertyValues(
+                        "app.notifications.mail.enabled=true",
+                        "app.notifications.mail.provider=gmail-api",
+                        "app.notifications.gmail-api.client-id=demo-client",
+                        "app.notifications.gmail-api.client-secret=demo-secret",
+                        "app.notifications.gmail-api.refresh-token=demo-refresh"
+                )
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasBean("mailConfigurationValidator");
+                    assertThat(context).hasSingleBean(GmailApiClient.class);
                 });
     }
 

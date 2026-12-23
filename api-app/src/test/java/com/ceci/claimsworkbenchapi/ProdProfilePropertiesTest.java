@@ -3,6 +3,7 @@ package com.ceci.claimsworkbenchapi;
 import com.ceci.claimsworkbenchapi.auth.config.JwtProperties;
 import com.ceci.claimsworkbenchapi.common.cache.CacheProperties;
 import com.ceci.claimsworkbenchapi.documents.config.DocumentStorageProperties;
+import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -68,6 +69,10 @@ class ProdProfilePropertiesTest {
                     assertThat(jwt.secret()).hasSizeGreaterThanOrEqualTo(32);
                     assertThat(storage.mode()).isEqualTo(DocumentStorageProperties.StorageMode.GCS);
                     assertThat(notifications.kafka().enabled()).isFalse();
+                    assertThat(context.getEnvironment().getProperty("app.notifications.mail.provider"))
+                            .isEqualTo("gmail-api");
+                    assertThat(context.getBean(GmailApiProperties.class).apiBaseUrl())
+                            .isEqualTo("https://gmail.googleapis.com");
                     assertThat(cache.isEnabled()).isTrue();
                     assertThat(cache.claimsDetail().maximumSize()).isEqualTo(10_000L);
                 });
@@ -78,6 +83,7 @@ class ProdProfilePropertiesTest {
             JwtProperties.class,
             DocumentStorageProperties.class,
             NotificationProperties.class,
+            GmailApiProperties.class,
             CacheProperties.class
     })
     static class ProdPropertiesConfig {

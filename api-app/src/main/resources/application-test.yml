@@ -89,8 +89,17 @@ app:
       consumer-retry-max-interval-ms: 1000
     mail:
       enabled: false
+      provider: smtp
       from: noreply@protectyou-insurance.local
       reply-to: ""
+    gmail-api:
+      client-id: ""
+      client-secret: ""
+      refresh-token: ""
+      token-uri: https://oauth2.googleapis.com/token
+      api-base-url: https://gmail.googleapis.com
+      connect-timeout-ms: 1000
+      read-timeout-ms: 2000
     outbox:
       enabled: false
       relay-enabled: false

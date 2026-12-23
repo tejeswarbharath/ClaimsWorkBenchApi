@@ -82,9 +82,23 @@ services:
       - key: NOTIFICATIONS_OUTBOX_RELAY_ENABLED
         value: "true"
 
-      # Outbound Email / SMTP (Option A: set MAIL_USERNAME & Gmail App Password MAIL_PASSWORD in Render)
+      # Outbound Email Dispatch
+      # Render Free tier blocks outbound SMTP ports (25/465/587), so prod defaults to gmail-api over HTTPS (443).
+      # Set NOTIFICATIONS_MAIL_PROVIDER=smtp if deploying on a paid Render plan with outbound port 587 allowed.
       - key: NOTIFICATIONS_MAIL_ENABLED
         value: "true"
+      - key: NOTIFICATIONS_MAIL_PROVIDER
+        value: gmail-api
+      - key: GMAIL_API_CLIENT_ID
+        sync: false
+      - key: GMAIL_API_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_API_REFRESH_TOKEN
+        sync: false
+      - key: GMAIL_API_CONNECT_TIMEOUT_MS
+        value: "5000"
+      - key: GMAIL_API_READ_TIMEOUT_MS
+        value: "10000"
       - key: MAIL_HOST
         value: smtp.gmail.com
       - key: MAIL_PORT
@@ -107,7 +121,7 @@ services:
         value: "3000"
       - key: MAIL_SMTP_WRITE_TIMEOUT_MS
         value: "5000"
-      # Leaving NOTIFICATIONS_MAIL_FROM at the .local default automatically reuses MAIL_USERNAME
+      # Set to your Gmail address (e.g. tejeswarbharath@gmail.com) or automatically reuse MAIL_USERNAME
       - key: NOTIFICATIONS_MAIL_FROM
         value: noreply@protectyou-insurance.local
       - key: NOTIFICATIONS_MAIL_REPLY_TO

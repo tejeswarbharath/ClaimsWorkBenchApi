@@ -3,6 +3,8 @@ package com.ceci.claimsworkbenchapi.notifications.service;
 import com.ceci.claimsworkbenchapi.common.exception.ResourceNotFoundException;
 import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
 import com.ceci.claimsworkbenchapi.common.storage.ClaimAttachmentLoader;
+import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties;
+import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties.MailProvider;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent.DocumentReference;
@@ -16,6 +18,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.mail.MessagingException;
+import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -33,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.function.Supplier;
 
 @Slf4j
@@ -44,6 +48,8 @@ public class EmailDispatchService {
 
     private final NotificationProperties properties;
     private final JavaMailSender mailSender;
+    private final GmailApiClient gmailApiClient;
+    private final MailProvider mailProvider;
     private final CircuitBreaker emailCircuitBreaker;
     private final Bulkhead emailBulkhead;
     private final Counter fallbackCounter;
@@ -54,15 +60,19 @@ public class EmailDispatchService {
     public EmailDispatchService(
             NotificationProperties properties,
             ObjectProvider<JavaMailSender> mailSenderProvider,
+            ObjectProvider<GmailApiClient> gmailApiClientProvider,
             ObjectProvider<CircuitBreakerRegistry> circuitBreakerRegistryProvider,
             ObjectProvider<BulkheadRegistry> bulkheadRegistryProvider,
             ObjectProvider<MeterRegistry> meterRegistryProvider,
             ObjectProvider<ClaimAttachmentLoader> attachmentLoaderProvider,
-            @Value("${spring.mail.username:}") String smtpUsername
+            @Value("${spring.mail.username:}") String smtpUsername,
+            @Value("${app.notifications.mail.provider:smtp}") String mailProviderValue
     ) {
         this(
                 properties,
                 mailSenderProvider.getIfAvailable(),
+                gmailApiClientProvider.getIfAvailable(),
+                MailProvider.fromProperty(mailProviderValue),
                 circuitBreakerRegistryProvider.getIfAvailable(CircuitBreakerRegistry::ofDefaults),
                 bulkheadRegistryProvider.getIfAvailable(BulkheadRegistry::ofDefaults),
                 meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new),
@@ -110,8 +120,34 @@ public class EmailDispatchService {
             ClaimAttachmentLoader attachmentLoader,
             String smtpUsername
     ) {
+        this(
+                properties,
+                mailSender,
+                null,
+                MailProvider.SMTP,
+                circuitBreakerRegistry,
+                bulkheadRegistry,
+                meterRegistry,
+                attachmentLoader,
+                smtpUsername
+        );
+    }
+
+    public EmailDispatchService(
+            NotificationProperties properties,
+            JavaMailSender mailSender,
+            GmailApiClient gmailApiClient,
+            MailProvider mailProvider,
+            CircuitBreakerRegistry circuitBreakerRegistry,
+            BulkheadRegistry bulkheadRegistry,
+            MeterRegistry meterRegistry,
+            ClaimAttachmentLoader attachmentLoader,
+            String smtpUsername
+    ) {
         this.properties = Objects.requireNonNull(properties, "NotificationProperties must not be null");
         this.mailSender = mailSender;
+        this.gmailApiClient = gmailApiClient;
+        this.mailProvider = Objects.requireNonNull(mailProvider, "MailProvider must not be null");
         CircuitBreakerRegistry cbRegistry = Objects.requireNonNull(
                 circuitBreakerRegistry,
                 "CircuitBreakerRegistry must not be null"
@@ -145,25 +181,41 @@ public class EmailDispatchService {
         composed = composed.withAttachedFileNames(expectedAttachmentNames);
 
         if (properties.mail().enabled()) {
-            if (mailSender == null) {
-                throw new IllegalStateException("Mail dispatch is enabled, but no JavaMailSender bean is configured");
-            }
             String fromAddress = resolveFromAddress();
             List<LoadedAttachment> attachments = loadAttachments(event);
-            if (!attachments.isEmpty()) {
-                MimeMessage mimeMessage = toMimeMailMessage(composed, fromAddress, attachments);
+
+            if (mailProvider == MailProvider.GMAIL_API) {
+                if (gmailApiClient == null) {
+                    throw new IllegalStateException(
+                            "Mail provider gmail-api is selected, but no GmailApiClient bean is configured"
+                    );
+                }
+                MimeMessage mimeMessage = toMimeMailMessage(composed, fromAddress, attachments, false);
                 ComposedEmail finalComposed = composed;
-                sendWithResilience(event, finalComposed, () -> mailSender.send(mimeMessage));
+                sendWithResilience(event, finalComposed, () -> gmailApiClient.sendMimeMessage(mimeMessage));
                 composed = finalComposed.withAttachedFileNames(
                         attachments.stream().map(LoadedAttachment::fileName).toList()
                 );
             } else {
-                SimpleMailMessage message = toSimpleMailMessage(composed, fromAddress);
-                ComposedEmail finalComposed = composed;
-                sendWithResilience(event, finalComposed, () -> mailSender.send(message));
+                if (mailSender == null) {
+                    throw new IllegalStateException("Mail dispatch is enabled, but no JavaMailSender bean is configured");
+                }
+                if (!attachments.isEmpty()) {
+                    MimeMessage mimeMessage = toMimeMailMessage(composed, fromAddress, attachments, true);
+                    ComposedEmail finalComposed = composed;
+                    sendWithResilience(event, finalComposed, () -> mailSender.send(mimeMessage));
+                    composed = finalComposed.withAttachedFileNames(
+                            attachments.stream().map(LoadedAttachment::fileName).toList()
+                    );
+                } else {
+                    SimpleMailMessage message = toSimpleMailMessage(composed, fromAddress);
+                    ComposedEmail finalComposed = composed;
+                    sendWithResilience(event, finalComposed, () -> mailSender.send(message));
+                }
             }
-            log.info("Dispatched {} email for claim {} to={} cc={} attachments={}",
-                    composed.type(), event.claimId(), composed.to(), composed.cc(), composed.attachedFileNames().size());
+            log.info("Dispatched {} email via {} for claim {} to={} cc={} attachments={}",
+                    composed.type(), mailProvider, event.claimId(), composed.to(), composed.cc(),
+                    composed.attachedFileNames().size());
         } else {
             log.info("[Mail Dry-Run] type={} claimId={} to={} cc={} attachments={} subject=\"{}\"",
                     composed.type(), event.claimId(), composed.to(), composed.cc(),
@@ -439,16 +491,21 @@ public class EmailDispatchService {
     private MimeMessage toMimeMailMessage(
             ComposedEmail composed,
             String fromAddress,
-            List<LoadedAttachment> attachments
+            List<LoadedAttachment> attachments,
+            boolean forceFromAddress
     ) {
-        MimeMessage mimeMessage = mailSender.createMimeMessage();
+        MimeMessage mimeMessage = mailSender != null
+                ? mailSender.createMimeMessage()
+                : new MimeMessage(Session.getInstance(new Properties()));
         try {
             MimeMessageHelper helper = new MimeMessageHelper(
                     mimeMessage,
-                    true,
+                    !attachments.isEmpty(),
                     StandardCharsets.UTF_8.name()
             );
-            helper.setFrom(fromAddress);
+            if (forceFromAddress || !LOCAL_DEFAULT_FROM.equalsIgnoreCase(fromAddress)) {
+                helper.setFrom(fromAddress);
+            }
             if (hasText(properties.mail().replyTo())) {
                 helper.setReplyTo(properties.mail().replyTo());
             }

@@ -102,6 +102,7 @@ app:
       consumer-retry-max-interval-ms: ${NOTIFICATIONS_KAFKA_RETRY_MAX_MS:30000}
     mail:
       enabled: ${NOTIFICATIONS_MAIL_ENABLED:true}
+      provider: ${NOTIFICATIONS_MAIL_PROVIDER:smtp}
       from: ${NOTIFICATIONS_MAIL_FROM:noreply@protectyou-insurance.local}
       reply-to: ${NOTIFICATIONS_MAIL_REPLY_TO:claims-support@protectyou-insurance.local}
     outbox:

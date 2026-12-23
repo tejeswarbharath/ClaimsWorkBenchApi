@@ -1,5 +1,6 @@
 package com.ceci.claimsworkbenchapi.notifications.config;
 
+import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties.MailProvider;
 import com.ceci.claimsworkbenchapi.notifications.service.InvalidNotificationPayloadException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -29,7 +30,7 @@ import java.util.Objects;
 
 @Slf4j
 @Configuration
-@EnableConfigurationProperties(NotificationProperties.class)
+@EnableConfigurationProperties({NotificationProperties.class, GmailApiProperties.class})
 public class NotificationConfig {
 
     @Bean
@@ -124,11 +125,31 @@ public class NotificationConfig {
 
     @Bean
     @ConditionalOnProperty(name = "app.notifications.mail.enabled", havingValue = "true")
-    public InitializingBean mailConfigurationValidator(Environment env, NotificationProperties properties) {
-        return () -> validateMailConfiguration(env, properties);
+    public InitializingBean mailConfigurationValidator(
+            Environment env,
+            NotificationProperties properties,
+            GmailApiProperties gmailApiProperties
+    ) {
+        return () -> validateMailConfiguration(env, properties, gmailApiProperties);
     }
 
-    static void validateMailConfiguration(Environment env, NotificationProperties properties) {
+    static void validateMailConfiguration(
+            Environment env,
+            NotificationProperties properties,
+            GmailApiProperties gmailApiProperties
+    ) {
+        MailProvider provider = MailProvider.fromProperty(
+                env.getProperty("app.notifications.mail.provider", "smtp")
+        );
+        if (provider == MailProvider.GMAIL_API) {
+            if (!gmailApiProperties.hasCredentials()) {
+                log.warn(
+                        "Outbound mail is enabled with provider=gmail-api, but GMAIL_API_CLIENT_ID, GMAIL_API_CLIENT_SECRET, or GMAIL_API_REFRESH_TOKEN is blank; emails will retry/fail until OAuth2 credentials are supplied."
+                );
+            }
+            return;
+        }
+
         String host = env.getProperty("spring.mail.host", "localhost");
         int port = env.getProperty("spring.mail.port", Integer.class, 1025);
         boolean auth = Boolean.parseBoolean(env.getProperty("spring.mail.properties.mail.smtp.auth", "false"));

@@ -2,6 +2,8 @@ package com.ceci.claimsworkbenchapi.notifications.service;
 
 import com.ceci.claimsworkbenchapi.common.exception.ServiceUnavailableException;
 import com.ceci.claimsworkbenchapi.common.storage.ClaimAttachmentLoader;
+import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties;
+import com.ceci.claimsworkbenchapi.notifications.config.GmailApiProperties.MailProvider;
 import com.ceci.claimsworkbenchapi.notifications.config.NotificationProperties;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent;
 import com.ceci.claimsworkbenchapi.notifications.dto.ClaimNotificationEvent.DocumentReference;
@@ -21,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.web.client.RestClient;
 
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
@@ -284,6 +287,54 @@ class EmailDispatchServiceTest {
         ))
                 .isInstanceOf(EmailDispatchTransientException.class)
                 .hasMessageContaining("police-report.pdf");
+    }
+
+    @Test
+    void dispatchesEmailAndAttachmentsThroughGmailApiEvenWhenJavaMailSenderIsNull() throws Exception {
+        List<MimeMessage> sentViaGmailApi = new ArrayList<>();
+        GmailApiProperties gmailProps = new GmailApiProperties(
+                "client-1", "secret-1", "refresh-1", null, null, 3_000L, 5_000L
+        );
+        GmailApiClient recordingClient = new GmailApiClient(
+                gmailProps,
+                RestClient.builder().build(),
+                RestClient.builder().build(),
+                tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build(),
+                java.time.Clock.systemUTC()
+        ) {
+            @Override
+            public void sendMimeMessage(MimeMessage mimeMessage) {
+                sentViaGmailApi.add(mimeMessage);
+            }
+        };
+
+        byte[] pdfBytes = "%PDF-1.7-GMAIL".getBytes(StandardCharsets.UTF_8);
+        EmailDispatchService gmailService = new EmailDispatchService(
+                properties(true),
+                null,
+                recordingClient,
+                MailProvider.GMAIL_API,
+                CircuitBreakerRegistry.ofDefaults(),
+                BulkheadRegistry.ofDefaults(),
+                new SimpleMeterRegistry(),
+                uri -> pdfBytes,
+                ""
+        );
+
+        ComposedEmail composed = gmailService.dispatch(
+                baseEvent(ClaimNotificationType.CUSTOMER_REPAIR_IN_PROGRESS).build()
+        );
+
+        assertThat(composed.to()).isEqualTo("customer@example.com");
+        assertThat(composed.cc()).containsExactly("adjuster@protectyou.example");
+        assertThat(composed.attachedFileNames()).containsExactly("police-report.pdf");
+        assertThat(sentViaGmailApi).hasSize(1);
+        MimeMessage sentMime = sentViaGmailApi.getFirst();
+        // Default .local placeholder is omitted in gmail-api mode so Gmail populates the authenticated sender
+        assertThat(sentMime.getFrom()).isNull();
+        List<BodyPart> attachments = extractAttachments((Multipart) sentMime.getContent());
+        assertThat(attachments).hasSize(1);
+        assertThat(attachments.getFirst().getFileName()).isEqualTo("police-report.pdf");
     }
 
     private static List<BodyPart> extractAttachments(Multipart multipart) throws Exception {

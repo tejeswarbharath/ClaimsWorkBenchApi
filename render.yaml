@@ -37,8 +37,10 @@ services:
         value: "480"
       - key: JWT_ISSUER
         value: claims-workbench-api
+      # CORS origin e.g. https://claimsworkbenchui.netlify.app (trailing slashes are normalized automatically)
       - key: CORS_ALLOWED_ORIGINS
         sync: false
+      # Set SEED_DUMMY_USERS=true if deploying demo workbench without pre-seeded user rows in NeonDB
       - key: SEED_DUMMY_USERS
         value: "false"
       - key: OPENAPI_DOCS_ENABLED

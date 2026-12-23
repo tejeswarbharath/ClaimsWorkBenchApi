@@ -29,15 +29,13 @@ public record DocumentStorageProperties(
         localRootDir = (localRootDir == null || localRootDir.isBlank())
                 ? "./data/claim-documents"
                 : localRootDir.trim();
-        gcsBucket = (gcsBucket == null || gcsBucket.isBlank())
-                ? "protectyou-claims-documents"
-                : gcsBucket.trim();
+        gcsBucket = normalizeBucket(gcsBucket);
         gcsPrefix = normalizePrefix(gcsPrefix);
         maxFileSizeBytes = maxFileSizeBytes <= 0 ? 10_485_760L : maxFileSizeBytes;
         gcsApiBaseUrl = (gcsApiBaseUrl == null || gcsApiBaseUrl.isBlank())
                 ? "https://storage.googleapis.com"
                 : gcsApiBaseUrl.trim().replaceAll("/+$", "");
-        gcsAccessToken = gcsAccessToken == null ? "" : gcsAccessToken.trim();
+        gcsAccessToken = normalizeAccessToken(gcsAccessToken);
         gcsConnectTimeoutMs = gcsConnectTimeoutMs <= 0 ? 3_000L : gcsConnectTimeoutMs;
         gcsReadTimeoutMs = gcsReadTimeoutMs <= 0 ? 15_000L : gcsReadTimeoutMs;
     }
@@ -54,6 +52,43 @@ public record DocumentStorageProperties(
                 3_000L,
                 15_000L
         );
+    }
+
+    private static String normalizeBucket(String rawBucket) {
+        if (rawBucket == null || rawBucket.isBlank()) {
+            return "protectyou-claims-documents";
+        }
+        String candidate = rawBucket.trim();
+        for (String prefix : new String[]{
+                "gs://",
+                "https://console.cloud.google.com/storage/browser/_details/",
+                "https://console.cloud.google.com/storage/browser/",
+                "https://storage.googleapis.com/"
+        }) {
+            if (candidate.regionMatches(true, 0, prefix, 0, prefix.length())) {
+                candidate = candidate.substring(prefix.length());
+                break;
+            }
+        }
+        int slashIdx = candidate.indexOf('/');
+        if (slashIdx >= 0) {
+            candidate = candidate.substring(0, slashIdx);
+        }
+        candidate = candidate.trim();
+        return candidate.isEmpty() ? "protectyou-claims-documents" : candidate;
+    }
+
+    private static String normalizeAccessToken(String rawToken) {
+        if (rawToken == null || rawToken.isBlank()) {
+            return "";
+        }
+        String cleaned = rawToken.trim();
+        if ((cleaned.startsWith("\"") && cleaned.endsWith("\""))
+                || (cleaned.startsWith("'") && cleaned.endsWith("'"))) {
+            cleaned = cleaned.substring(1, cleaned.length() - 1).trim();
+        }
+        cleaned = cleaned.replaceFirst("(?i)^bearer\\s+", "");
+        return cleaned.replaceAll("\\s+", "");
     }
 
     private static String normalizePrefix(String rawPrefix) {

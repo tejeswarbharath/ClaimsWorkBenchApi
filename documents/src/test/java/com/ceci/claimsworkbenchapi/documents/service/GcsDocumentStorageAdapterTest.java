@@ -94,6 +94,49 @@ class GcsDocumentStorageAdapterTest {
     }
 
     @Test
+    void shouldSanitizeWrappedMultilineAccessTokenBearerPrefixAndGsBucketUrl() {
+        DocumentStorageProperties props = new DocumentStorageProperties(
+                DocumentStorageProperties.StorageMode.GCS,
+                "./data/claim-documents",
+                "gs://my-real-bucket/claims",
+                "claims",
+                10_485_760L,
+                "https://storage.googleapis.com/",
+                "  \"Bearer ya29.part1\r\npart2\n part3\"  ",
+                3_000L,
+                15_000L
+        );
+
+        assertThat(props.gcsBucket()).isEqualTo("my-real-bucket");
+        assertThat(props.gcsApiBaseUrl()).isEqualTo("https://storage.googleapis.com");
+        assertThat(props.gcsAccessToken()).isEqualTo("ya29.part1part2part3");
+
+        RestClient.Builder builder = RestClient.builder().baseUrl(props.gcsApiBaseUrl());
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        GcsDocumentStorageAdapter adapter = new GcsDocumentStorageAdapter(props, builder.build());
+
+        UUID claimId = UUID.randomUUID();
+        UUID objectId = UUID.randomUUID();
+        String expectedKey = "claims/" + claimId + "/" + objectId + "-proof.png";
+        server.expect(requestTo(
+                        "https://storage.googleapis.com/upload/storage/v1/b/my-real-bucket/o?uploadType=media&name="
+                                + expectedKey))
+                .andExpect(req -> assertThat(req.getHeaders().getFirst(HttpHeaders.AUTHORIZATION))
+                        .isEqualTo("Bearer ya29.part1part2part3"))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+
+        StoredDocumentObject stored = adapter.store(
+                claimId,
+                objectId,
+                "proof.png",
+                "image/png",
+                new byte[]{1, 2, 3}
+        );
+        assertThat(stored.storageUri()).isEqualTo("gs://my-real-bucket/" + expectedKey);
+        server.verify();
+    }
+
+    @Test
     void shouldFailFastWhenGcsAccessTokenIsMissing() {
         DocumentStorageProperties props = new DocumentStorageProperties(
                 DocumentStorageProperties.StorageMode.GCS,

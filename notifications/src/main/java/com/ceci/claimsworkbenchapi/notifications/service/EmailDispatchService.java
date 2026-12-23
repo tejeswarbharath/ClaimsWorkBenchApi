@@ -318,8 +318,8 @@ public class EmailDispatchService {
             );
         } catch (RuntimeException ex) {
             fallbackCounter.increment();
-            log.warn("[Email Fallback] SMTP send failed for type={} claimId={}; propagating retry signal",
-                    composed.type(), event.claimId(), ex);
+            log.warn("[Email Fallback] Mail dispatch ({}) failed for type={} claimId={}; propagating retry signal",
+                    mailProvider, composed.type(), event.claimId(), ex);
             throw ex;
         }
     }

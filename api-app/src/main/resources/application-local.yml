@@ -120,7 +120,7 @@ app:
       lease-duration-ms: 30000
       poll-interval-ms: 5000
     app-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:4200}
-    finance-recipient-email: ${FINANCE_NOTIFICATION_EMAIL:finance@protectyou-insurance.local}
+    finance-recipient-email: ${FINANCE_NOTIFICATION_EMAIL:tejeswarbharath@gmail.com}
     finance-recipient-name: ${FINANCE_NOTIFICATION_NAME:ProtectYou Finance Team}
   cache:
     enabled: ${CACHE_ENABLED:true}

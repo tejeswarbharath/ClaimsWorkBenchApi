@@ -21,7 +21,7 @@ public record BrevoProperties(
 
     public BrevoProperties {
         apiKey = cleanSecret(apiKey);
-        senderEmail = senderEmail == null ? "" : senderEmail.trim();
+        senderEmail = unquote(senderEmail);
         senderName = (senderName == null || senderName.isBlank())
                 ? "ProtectYou Claims Workbench"
                 : senderName.trim();
@@ -36,10 +36,19 @@ public record BrevoProperties(
         return !apiKey.isBlank();
     }
 
-    private static String cleanSecret(String raw) {
+    private static String unquote(String raw) {
         if (raw == null || raw.isBlank()) {
             return "";
         }
-        return raw.trim().replaceAll("\\s+", "");
+        String trimmed = raw.trim();
+        if ((trimmed.startsWith("\"") && trimmed.endsWith("\""))
+                || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+            return trimmed.substring(1, trimmed.length() - 1).trim();
+        }
+        return trimmed;
+    }
+
+    private static String cleanSecret(String raw) {
+        return unquote(raw).replaceAll("\\s+", "");
     }
 }

@@ -160,6 +160,12 @@ public class NotificationConfig {
                         "Outbound mail is enabled with provider=brevo, but no verified sender email is configured (set BREVO_SENDER_EMAIL or NOTIFICATIONS_MAIL_FROM to your verified Brevo sender)."
                 );
             }
+            if (properties.financeRecipientEmail().toLowerCase().endsWith(".local")) {
+                log.warn(
+                        "FINANCE_NOTIFICATION_EMAIL is still set to local placeholder '{}'; Director-approved finance review emails cannot deliver externally via Brevo until set to a real inbox.",
+                        properties.financeRecipientEmail()
+                );
+            }
             return;
         }
         if (provider == MailProvider.GMAIL_API) {

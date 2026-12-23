@@ -29,7 +29,7 @@ class NotificationConfigPropertiesTest {
             assertThat(props.mail().enabled()).isFalse();
             assertThat(props.mail().from()).isEqualTo("noreply@protectyou-insurance.local");
             assertThat(props.appBaseUrl()).isEqualTo("http://localhost:4200");
-            assertThat(props.financeRecipientEmail()).isEqualTo("finance@protectyou-insurance.local");
+            assertThat(props.financeRecipientEmail()).isEqualTo("tejeswarbharath@gmail.com");
             assertThat(props.outbox().enabled()).isTrue();
             assertThat(props.outbox().relayEnabled()).isTrue();
             assertThat(props.outbox().maxAttempts()).isEqualTo(5);

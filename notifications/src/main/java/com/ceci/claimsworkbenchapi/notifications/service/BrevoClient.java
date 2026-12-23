@@ -12,9 +12,12 @@ import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Dispatches transactional emails and Base64-encoded attachments through Brevo's HTTP v3 API (HTTPS port 443).
@@ -22,6 +25,16 @@ import java.util.Objects;
 @Slf4j
 @Component
 public class BrevoClient {
+
+    /**
+     * File extensions officially permitted by Brevo's POST /v3/smtp/email attachment schema.
+     */
+    private static final Set<String> SUPPORTED_ATTACHMENT_EXTENSIONS = Set.of(
+            "pdf", "doc", "docx", "docm", "xls", "xlsx", "ods", "csv", "txt", "rtf",
+            "ppt", "pptx", "ics", "xml",
+            "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff",
+            "zip", "tar"
+    );
 
     private final BrevoProperties properties;
     private final RestClient restClient;
@@ -57,18 +70,22 @@ public class BrevoClient {
             );
         }
 
+        String recipientTo = request.to() == null ? "" : request.to().trim();
+        if (recipientTo.isBlank()) {
+            throw new IllegalStateException("Brevo recipient 'to' email address is required");
+        }
+
         String senderEmail = resolveSenderEmail(request.senderEmail());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("sender", Map.of(
                 "name", properties.senderName(),
                 "email", senderEmail
         ));
-        body.put("to", List.of(Map.of("email", request.to())));
-        if (request.cc() != null && !request.cc().isEmpty()) {
-            body.put("cc", request.cc().stream()
-                    .filter(email -> email != null && !email.isBlank())
-                    .map(email -> Map.of("email", email.trim()))
-                    .toList());
+        body.put("to", List.of(Map.of("email", recipientTo)));
+
+        List<Map<String, String>> ccList = sanitizeCcList(recipientTo, request.cc());
+        if (!ccList.isEmpty()) {
+            body.put("cc", ccList);
         }
         if (request.replyTo() != null && !request.replyTo().isBlank()) {
             body.put("replyTo", Map.of("email", request.replyTo().trim()));
@@ -76,13 +93,9 @@ public class BrevoClient {
         body.put("subject", request.subject());
         body.put("textContent", request.textContent());
 
-        if (request.attachments() != null && !request.attachments().isEmpty()) {
-            body.put("attachment", request.attachments().stream()
-                    .map(att -> Map.of(
-                            "name", att.fileName(),
-                            "content", Base64.getEncoder().encodeToString(att.bytes())
-                    ))
-                    .toList());
+        List<Map<String, String>> attachments = buildSupportedAttachments(request.attachments());
+        if (!attachments.isEmpty()) {
+            body.put("attachment", attachments);
         }
 
         restClient.post()
@@ -93,6 +106,58 @@ public class BrevoClient {
                 .body(body)
                 .retrieve()
                 .toBodilessEntity();
+    }
+
+    private List<Map<String, String>> sanitizeCcList(String toEmail, List<String> rawCc) {
+        if (rawCc == null || rawCc.isEmpty()) {
+            return List.of();
+        }
+        String normalizedTo = toEmail.toLowerCase(Locale.ROOT);
+        Set<String> seen = new LinkedHashSet<>();
+        seen.add(normalizedTo);
+
+        return rawCc.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(email -> !email.isBlank())
+                .filter(email -> seen.add(email.toLowerCase(Locale.ROOT)))
+                .map(email -> Map.of("email", email))
+                .toList();
+    }
+
+    private List<Map<String, String>> buildSupportedAttachments(List<BrevoAttachment> rawAttachments) {
+        if (rawAttachments == null || rawAttachments.isEmpty()) {
+            return List.of();
+        }
+        return rawAttachments.stream()
+                .filter(att -> att != null && att.bytes() != null && att.bytes().length > 0)
+                .filter(att -> {
+                    boolean supported = isSupportedExtension(att.fileName());
+                    if (!supported) {
+                        log.warn(
+                                "Skipping Brevo attachment '{}' because its extension is not in Brevo's API whitelist (storage link remains in email body)",
+                                att.fileName()
+                        );
+                    }
+                    return supported;
+                })
+                .map(att -> Map.of(
+                        "name", att.fileName(),
+                        "content", Base64.getEncoder().encodeToString(att.bytes())
+                ))
+                .toList();
+    }
+
+    static boolean isSupportedExtension(String fileName) {
+        if (fileName == null) {
+            return false;
+        }
+        int dotIdx = fileName.lastIndexOf('.');
+        if (dotIdx <= 0 || dotIdx == fileName.length() - 1) {
+            return false;
+        }
+        String ext = fileName.substring(dotIdx + 1).toLowerCase(Locale.ROOT);
+        return SUPPORTED_ATTACHMENT_EXTENSIONS.contains(ext);
     }
 
     public String resolveSenderEmail(String fallbackSenderEmail) {

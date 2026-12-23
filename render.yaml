@@ -133,7 +133,7 @@ services:
       - key: APP_PUBLIC_BASE_URL
         sync: false
       - key: FINANCE_NOTIFICATION_EMAIL
-        value: finance@protectyou-insurance.local
+        value: tejeswarbharath@gmail.com
       - key: FINANCE_NOTIFICATION_NAME
         value: ProtectYou Finance Team
 

@@ -72,6 +72,7 @@ class ProdProfilePropertiesTest {
                     assertThat(storage.mode()).isEqualTo(DocumentStorageProperties.StorageMode.GCS);
                     assertThat(context.getBean(GcsCredentialsProperties.class)).isNotNull();
                     assertThat(notifications.kafka().enabled()).isFalse();
+                    assertThat(notifications.financeRecipientEmail()).isEqualTo("tejeswarbharath@gmail.com");
                     assertThat(context.getEnvironment().getProperty("app.notifications.mail.provider"))
                             .isEqualTo("brevo");
                     assertThat(context.getBean(BrevoProperties.class).apiBaseUrl())
